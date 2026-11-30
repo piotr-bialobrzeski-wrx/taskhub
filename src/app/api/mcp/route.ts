@@ -168,8 +168,10 @@ function buildHandler(auth: repo.TokenAuth) {
   const NOW_TASK = new Set(["get_task", "add_steps", "update_task", "reply_chat", "ask_question"]);
   // po każdym wywołaniu (także odmowie): nad którym krokiem i zadaniem bieg pracuje (kafelek ze światełkiem, dymek „Claude pracuje”)
   const live = async (name: string, a: Record<string, unknown>) => {
-    const runId = await runIdOf(); if (!runId) return;
+    const runId = await runIdOf();
     const stepId = typeof a.stepId === "string" ? a.stepId : null, taskId = typeof a.taskId === "string" ? a.taskId : null;
+    // paczka 71: sesja w chmurze (bez biegu) daje znak życia krokowi, który wzięła; bez znaku przez CLOUD_STALE_MIN krok wraca do zrobienia
+    if (!runId) { if (stepId && kind !== "bridge" && scope?.kind !== "send") await repo.cloudTouch(ownerId, stepId); return; }
     if (NOW_STEP.has(name) && stepId) { const tid = await ownedStep(ownerId, stepId); if (tid) await repo.runTouch(ownerId, runId, { stepId, taskId: tid }); }
     else if (NOW_END.has(name) && stepId) await repo.runTouch(ownerId, runId, { end: stepId });
     else if (NOW_TASK.has(name) && taskId) { const [t] = await sql()`select 1 from tasks where id = ${taskId} and owner_id = ${ownerId}`; if (t) await repo.runTouch(ownerId, runId, { taskId }); }

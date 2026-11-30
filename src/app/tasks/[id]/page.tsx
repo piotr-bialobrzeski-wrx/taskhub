@@ -13,7 +13,7 @@ import { availableProviders } from "@/lib/ai";
 import { externalLink } from "@/lib/links";
 import { fileName, isHttpUrl, safeHref, thumbSrc } from "@/lib/safeurl";
 import { bridgeHold, bridgeLabel, busyWith, noStepsWho, queueWho, shortTitle, type Worker } from "@/lib/auto";
-import { BRIDGE_ALIVE_MS, connectorIssue, protocolOf } from "@/lib/bridge";
+import { BRIDGE_ALIVE_MS, CLOUD_STALE_MIN, connectorIssue, protocolOf } from "@/lib/bridge";
 import { draftOf, draftsOf, optionsOf, wasSent } from "@/lib/agent/approval";
 import { liveActivity, liveKey } from "@/lib/live";
 import { LivePoll } from "@/components/LivePoll";
@@ -53,7 +53,11 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const { id } = await params;
   const { step: focus } = await searchParams;
   const o = await requireOwner();
-  const b = await bundle(o.id, id);
+  let b = await bundle(o.id, id);
+  // paczka 71: krok wzięty przez chmurę, która się urwała, nie wisi z „Claude w chmurze pracuje”: wraca do zrobienia z linią w rozmowie
+  const cloudOld = (x: { status: string; cloud?: { state: string; takenAt?: string; seenAt?: string } | null }) => x.status === "handoff" && x.cloud?.state === "working"
+    && Date.now() - new Date(x.cloud.seenAt ?? x.cloud.takenAt ?? 0).getTime() > CLOUD_STALE_MIN * 60_000;
+  if (b.scored.find((s) => s.task.id === id)?.task.steps.some(cloudOld) && (await repo.expireCloudSteps(o.id, CLOUD_STALE_MIN))) b = await bundle(o.id, id);
   const cur = b.scored.find((s) => s.task.id === id);
   if (!cur) notFound();
   const t = cur.task;

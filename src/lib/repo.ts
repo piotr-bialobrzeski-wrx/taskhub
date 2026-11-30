@@ -1036,6 +1036,25 @@ export async function takeCloudStep(ownerId: string, stepId: string): Promise<bo
     where t.id = s.task_id and t.owner_id = ${ownerId} and s.id = ${stepId} and s.status = 'todo' and s.cloud->>'state' in ('queued', 'rung') returning s.id`;
   return r.length > 0;
 }
+// paczka 71: sesja w chmurze daje znak życia każdym wywołaniem narzędzia przy kroku (seenAt); bez tego krok wzięty przez sesję,
+// która się urwała, pokazywał „Claude w chmurze pracuje” bez końca (krok 05 „Wdróż na produkcję” wisiał od 26.11 do 30.11)
+export async function cloudTouch(ownerId: string, stepId: string): Promise<void> {
+  await sql()`update steps s set cloud = s.cloud || jsonb_build_object('seenAt', now()) from tasks t
+    where t.id = s.task_id and t.owner_id = ${ownerId} and s.id = ${stepId} and s.status = 'handoff' and s.cloud->>'state' = 'working'
+      and coalesce((s.cloud->>'seenAt')::timestamptz, '-infinity'::timestamptz) < now() - interval '1 minute'`;
+}
+// krok wzięty przez chmurę bez znaku życia przez staleMin minut wraca do zrobienia (zlecenie znika, więc kartka ma znów „Uruchom w chmurze”),
+// a w rozmowie kroku zostaje linia z powodem; zwraca liczbę zwolnionych kroków
+export async function expireCloudSteps(ownerId: string, staleMin: number): Promise<number> {
+  const rows = await sql()`update steps s set status = 'todo', prev_status = null, handoff_at = null, agent_started_at = null, cloud = null from tasks t
+    where t.id = s.task_id and t.owner_id = ${ownerId} and s.status = 'handoff' and s.cloud->>'state' = 'working'
+      and coalesce((s.cloud->>'seenAt')::timestamptz, (s.cloud->>'takenAt')::timestamptz, s.handoff_at) < now() - make_interval(mins => ${staleMin})
+    returning s.id, s.task_id, s.title, s.handoff_at`;
+  for (const r of rows) {
+    await addChat(ownerId, r.taskId as string, "agent", `Claude w chmurze nie skończył kroku „${shortTitle(r.title as string, 70)}” i przestał się odzywać (sesja się urwała), więc krok wrócił do zrobienia. „Uruchom w chmurze” zleci go jeszcze raz.`, { stepId: r.id });
+  }
+  return rows.length;
+}
 
 // ---------- czat ----------
 // seenAt: agent wziął wiadomość do opracowania w bieżącym biegu; answeredAt: załatwiona (reply_chat albo odpowiedź agenta w aplikacji); obie null = czeka w kolejce

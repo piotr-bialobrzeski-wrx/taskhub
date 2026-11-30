@@ -6,7 +6,7 @@ import * as repo from "@/lib/repo";
 import { listSendable, workSummary } from "@/lib/agent/work";
 import { cpuLog, cpuStart } from "@/lib/cpu";
 import { liveConfig, realtimeSocket } from "@/lib/live-signal";
-import { BRIDGE_ALIVE_MS, BRIDGE_VERSION, CLOUD_TRIGGER, RING_AGAIN_MIN, RUN_STALE_MIN, authBridge, pollMs, protocolOf } from "@/lib/bridge";
+import { BRIDGE_ALIVE_MS, BRIDGE_VERSION, CLOUD_STALE_MIN, CLOUD_TRIGGER, RING_AGAIN_MIN, RUN_STALE_MIN, authBridge, pollMs, protocolOf } from "@/lib/bridge";
 
 export const dynamic = "force-dynamic";
 
@@ -53,7 +53,7 @@ export async function GET(req: Request) {
     const host = (meta.host || "mac").slice(0, 80), ak = `${a.ownerId}|${host}`;
     if (lastAccess.get(ak) !== access) { await repo.recordBridgeAccess(a.ownerId, host, access); lastAccess.set(ak, access); }
   }
-  if (stale(lastExpire, a.ownerId)) await repo.expireBridgeRuns(a.ownerId, RUN_STALE_MIN);
+  if (stale(lastExpire, a.ownerId)) { await repo.expireBridgeRuns(a.ownerId, RUN_STALE_MIN); await repo.expireCloudSteps(a.ownerId, CLOUD_STALE_MIN); }
   if (protocolOf(q.get("v")) < 2) {
     // v1 bez zmian: zatwierdzone szkice liczą się do pracy, wysyła je ten sam bieg
     const [c, st] = await Promise.all([

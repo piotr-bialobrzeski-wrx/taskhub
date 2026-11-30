@@ -21,6 +21,7 @@ export const BRIDGE_VERSION = 2;          // najnowszy protokół mostka, który
 // id nie jest tajemnicą: odpalić je może tylko zalogowany właściciel. TASKHUB_CLOUD_TRIGGER nadpisuje id bez nowej wersji kodu
 export const CLOUD_TRIGGER = (process.env.TASKHUB_CLOUD_TRIGGER ?? "").trim() || "trig_01RpfNFfChqXf8St3tWBbXEx";
 export const RING_AGAIN_MIN = 20;         // odpalone, a niewzięte przez 20 min (sesja w chmurze nie ruszyła): mostek odpala jeszcze raz
+export const CLOUD_STALE_MIN = 120;       // paczka 71: krok wzięty przez chmurę bez znaku życia przez 2 godziny wraca do zrobienia (sesja się urwała)
 
 export type BridgeAuth = { ownerId: string; tokenId: string; name: string };
 // tylko token mostka; token biegu (rodzaj "run", ma go Claude Code w biegu) i token klienta dostają 401
