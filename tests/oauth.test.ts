@@ -1,7 +1,7 @@
 // OAuth dla konektorów: metadane, rejestracja klienta, kod zgody, wymiana na token (PKCE). Część z bazą pomijana bez TEST_DATABASE_URL.
 import { describe, it, expect, afterAll } from "vitest";
 import { createHash } from "node:crypto";
-import { originOf, serverMetadata, resourceMetadata, challengeOf, wwwAuthenticate, isCimdUrl, loadCimd } from "@/lib/oauth";
+import { originOf, serverMetadata, resourceMetadata, challengeOf, wwwAuthenticate, isCimdUrl, loadCimd, redirectMatches } from "@/lib/oauth";
 
 const DB = !!process.env.TEST_DATABASE_URL;
 
@@ -127,5 +127,19 @@ describe.skipIf(!DB)("oauth: pełny przebieg", async () => {
       expect(oauth.isAllowedRedirect(bad)).toBe(false);
       await expect(oauth.registerClient({ redirect_uris: [bad] })).rejects.toMatchObject({ code: "invalid_redirect_uri" });
     }
+  });
+});
+
+describe("oauth: adres zwrotny na tym komputerze", () => {
+  it("lokalny adres pasuje przy innym porcie (Codex losuje port)", () => {
+    expect(redirectMatches("http://127.0.0.1/callback/PVA", "http://127.0.0.1:59651/callback/PVA")).toBe(true);
+    expect(redirectMatches("http://127.0.0.1:1455/callback/PVA", "http://127.0.0.1:59651/callback/PVA")).toBe(true);
+    expect(redirectMatches("http://localhost/callback/PVA", "http://127.0.0.1:59651/callback/PVA")).toBe(true);
+  });
+  it("inna ścieżka, https albo obcy host nie pasują", () => {
+    expect(redirectMatches("http://127.0.0.1/callback/PVA", "http://127.0.0.1:59651/callback/XYZ")).toBe(false);
+    expect(redirectMatches("https://claude.ai/api/mcp/auth_callback", "https://claude.ai:8443/api/mcp/auth_callback")).toBe(false);
+    expect(redirectMatches("http://127.0.0.1/callback", "http://evil.com:59651/callback")).toBe(false);
+    expect(redirectMatches("http://127.0.0.1/callback", "http://u:p@127.0.0.1:5/callback")).toBe(false);
   });
 });

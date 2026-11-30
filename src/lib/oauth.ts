@@ -77,6 +77,18 @@ export function isAllowedRedirect(u: string, env: Record<string, string | undefi
   return x.protocol === "http:" && (x.hostname === "localhost" || x.hostname === "127.0.0.1");
 }
 
+// Czy adres zwrotny z prośby pasuje do zapisanego. Lokalny adres na tym komputerze (127.0.0.1, localhost, [::1]) pasuje przy dowolnym porcie,
+// bo klient (np. Codex: http://127.0.0.1:<losowy port>/callback/<id>) wybiera port przy każdym logowaniu (RFC 8252, 7.3). Reszta dokładnie.
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+export function redirectMatches(registered: string, requested: string): boolean {
+  if (registered === requested) return true;
+  let a: URL, b: URL;
+  try { a = new URL(registered); b = new URL(requested); } catch { return false; }
+  if (a.protocol !== "http:" || b.protocol !== "http:" || !LOOPBACK.has(a.hostname) || !LOOPBACK.has(b.hostname)) return false;
+  if (b.username || b.password || b.hash) return false;
+  return a.pathname === b.pathname && a.search === b.search;
+}
+
 export async function registerClient(body: unknown) {
   const p = Registration.safeParse(body);
   if (!p.success) throw new OAuthError("invalid_client_metadata", "Potrzebne redirect_uris (lista adresów).");
@@ -151,7 +163,7 @@ export async function checkAuthRequest(q: Record<string, string | undefined>): P
   if (!p.success) throw new OAuthError("invalid_request", "Niepełna prośba o połączenie: " + p.error.issues.map((i) => i.path.join(".")).join(", "));
   const client = await getClient(p.data.client_id);
   if (!client) throw new OAuthError("invalid_client", "Nieznany klient. Dodaj konektor jeszcze raz.");
-  if (!client.redirectUris.includes(p.data.redirect_uri)) throw new OAuthError("invalid_request", "redirect_uri nie zgadza się z rejestracją klienta.");
+  if (!client.redirectUris.some((u) => redirectMatches(u, p.data.redirect_uri))) throw new OAuthError("invalid_request", "redirect_uri nie zgadza się z rejestracją klienta.");
   return { client, req: p.data };
 }
 
