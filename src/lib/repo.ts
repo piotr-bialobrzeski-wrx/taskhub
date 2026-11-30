@@ -6,7 +6,7 @@ import { type Company, type Connection, Blocks, type Block, type Fact, type Proj
 import { agentMinOf, elapsedSec, Q, roundQ, spentMin } from "./time";
 import { isHttpUrl, sanitizeBlocks } from "./safeurl";
 import { approvalSig, approvalValid, draftOf, draftsOf, isGitDraft, isSendable, shownSig, wasSent, withRows, type Draft, type SheetRows } from "./agent/approval";
-import { doneChat, leaveChat, manualChat, manualOf, stepKind } from "./stepcard";
+import { doneChat, leaveChat, manualChat, manualOf, MANUAL_HEAD, stepKind } from "./stepcard";
 import { shortTitle } from "./auto";
 import { guessProject } from "./project-guess";
 import { isModelName, MAX_ESCALATION, normalizeLevel } from "./agent/models";
@@ -690,11 +690,11 @@ export async function handToOwner(ownerId: string, stepId: string, reason: strin
   const app = draftOf({ blocks })?.target.app ?? (r.tool as string);
   const label = app && app !== "manual" ? toolLabel(normalizeTool(app)) : null;
   await clearApproval(ownerId, stepId);
-  const head: Block = { type: "text", title: "Zrób to ręcznie", body: m.text };
+  const head: Block = { type: "text", title: MANUAL_HEAD, body: m.text };
   // paczka 70: szkic-arkusz dnia (wpisy czasu) zostaje na kartce jako szkic, bez zgody: bez niego dzień znikał z kalendarza miesiąca,
   // kafelek dziś znowu proponował „dodaj”, a agent budował dzień od nowa (pętla z 30.11). Zmiany Piotra w wierszach też by przepadły
   const daySheet = (b: Block) => b.type === "draft" && !!b.sheet?.some((c) => c.kind === "date");
-  const kept = demote(blocks.filter((b) => b.type !== "draft" || daySheet(b)));
+  const kept = demote(blocks.filter((b) => (b.type !== "draft" || daySheet(b)) && !(b.type === "text" && b.title === MANUAL_HEAD)));   // stara instrukcja z poprzedniego oddania znika
   const next: Block[] = [head, ...kept].slice(0, 12);
   await updateStep(stepId, {
     tool: "manual", status: "todo", prevStatus: null, handoffAt: null, needsApproval: false, blocks: next,

@@ -28,7 +28,7 @@ import { ProtoFrame } from "@/components/ProtoFrame";
 import { embedMode, isOwnPreview } from "@/lib/embed";
 import { agentFeed, stepWaits, workBubble } from "@/lib/feed";
 import { agentQueue } from "@/lib/agent/work";
-import { beforeOf, decisionText, depCardsFor, howtoFor, destOf, doneOrder, hasOrder, foldsFor, hasComparison, kindsOf, nowHeading, openQuestions, pageLinks, prototypeLink, linkPlan, normUrl, folderLink, readingResult, reportLines, splitBlocks, splitDecision, splitMain, stepKind, isSimpleTask, targetLink, timeAskOf, whoDid, isProjectStep, projectPrompt, redoOf, type CardState, type Redo } from "@/lib/stepcard";
+import { beforeOf, decisionText, depCardsFor, howtoFor, destOf, doneOrder, hasOrder, foldsFor, hasComparison, kindsOf, nowHeading, openQuestions, pageLinks, prototypeLink, linkPlan, MANUAL_HEAD, normUrl, folderLink, readingResult, reportLines, splitBlocks, splitDecision, splitMain, stepKind, isSimpleTask, targetLink, timeAskOf, whoDid, isProjectStep, projectPrompt, redoOf, type CardState, type Redo } from "@/lib/stepcard";
 import { PendingButton } from "@/components/Pending";
 import { CopyButton } from "@/components/CopyButton";
 import { TaskCanvas } from "@/components/canvas/TaskCanvas";
@@ -269,7 +269,9 @@ function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, orig
   const before = mode ? beforeOf(s) : null;
   // paczka 68, wariant A: instrukcja kroku Piotra stoi w „Teraz”, nad „Zrobione”, nie między materiałami
   const howtos = !mode ? howtoFor(t.steps, s) : [];
-  const material = material0.filter((b) => b !== before && !(open as Block[]).includes(b) && !(b.type === "howto" && howtos.some((h) => h.block === b)));   // otwarte pytania decyzji stoją w „Teraz”, nie między materiałami
+  // paczka 70: powód, dla którego ostatnia wysyłka wróciła („Zrób to ręcznie”), stoi nad szkicem, nie zwinięty w „Skąd te wpisy”
+  const backNote = mode ? material0.find((b): b is Extract<Block, { type: "text" }> => b.type === "text" && b.title === MANUAL_HEAD) ?? null : null;
+  const material = material0.filter((b) => b !== backNote && b !== before && !(open as Block[]).includes(b) && !(b.type === "howto" && howtos.some((h) => h.block === b)));   // otwarte pytania decyzji stoją w „Teraz”, nie między materiałami
   const form = s.blocks?.length ? { taskId: t.id, stepId: s.id } : undefined;
   const folds = foldsFor(state as CardState, mode, readingResult(s, material), kind === "decision");
   const cmp = hasComparison(material);   // kartka porównania (paczka 10, punkt 1): porównywane elementy u góry na całą szerokość, pod nimi karta publikacji
@@ -347,6 +349,7 @@ function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, orig
         {done && s.filePath ? <><span className="sp" /><CopyButton text={s.filePath} label="Kopiuj ścieżkę" /></> : null}
       </div>}
       {s.tool === "file" && s.status === "todo" && oldMac ? <div className="note">Ten krok zapisze plik aplikacja Task Hub na Macu od wersji 0.1.7. Zaktualizuj ją w menu aplikacji.</div> : null}
+      {backNote ? <div className="note"><b>Ostatnia wysyłka nie poszła.</b> {backNote.body}</div> : null}
       {mode ? <PublishCard t={t} s={s} mode={mode} aiOn={aiOn} ownerName={ownerName} link={link ?? null} connections={connections} company={company} activity={activity} issue={issue} redo={redoOn}
         waitsOn={t.steps.filter((x) => s.dependsOn.includes(x.id) && x.status !== "done").map((x) => `${String(t.steps.indexOf(x) + 1).padStart(2, "0")} „${x.title}”`)} before={before} /> : null}
       {consent && !mode ? <div className="note">{consent}</div> : null}

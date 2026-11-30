@@ -383,6 +383,8 @@ export function leaveChat(title: string, reason: string, waits: boolean): string
 // paczka 50: czynność, której aplikacja nie udostępnia przez API (np. odpięcie subtaska od parenta w ClickUpie). Agent albo bieg wysyłki
 // oddaje krok z powodem „RĘCZNIE: co kliknąć i gdzie | link”, a krok wraca do Piotra jako jego krok z tą instrukcją (decyzja Piotra 2026-11-04)
 export const MANUAL_MARK = "RĘCZNIE:";
+// tytuł klocka z instrukcją na górze kartki kroku oddanego z „RĘCZNIE:” (repo.handToOwner); kartka ze szkicem pokazuje go nad szkicem
+export const MANUAL_HEAD = "Zrób to ręcznie";
 const MANUAL_RE = /^[\s„"'*`(]*r[ęe]cznie\s*:\s*/i;
 export function manualOf(reason: string | null | undefined): { text: string; link: string | null } | null {
   if (!reason || !MANUAL_RE.test(reason)) return null;
