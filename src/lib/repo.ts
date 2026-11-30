@@ -691,7 +691,11 @@ export async function handToOwner(ownerId: string, stepId: string, reason: strin
   const label = app && app !== "manual" ? toolLabel(normalizeTool(app)) : null;
   await clearApproval(ownerId, stepId);
   const head: Block = { type: "text", title: "Zrób to ręcznie", body: m.text };
-  const next: Block[] = [head, ...blocks.filter((b) => b.type !== "draft")].slice(0, 12);
+  // paczka 70: szkic-arkusz dnia (wpisy czasu) zostaje na kartce jako szkic, bez zgody: bez niego dzień znikał z kalendarza miesiąca,
+  // kafelek dziś znowu proponował „dodaj”, a agent budował dzień od nowa (pętla z 30.11). Zmiany Piotra w wierszach też by przepadły
+  const daySheet = (b: Block) => b.type === "draft" && !!b.sheet?.some((c) => c.kind === "date");
+  const kept = demote(blocks.filter((b) => b.type !== "draft" || daySheet(b)));
+  const next: Block[] = [head, ...kept].slice(0, 12);
   await updateStep(stepId, {
     tool: "manual", status: "todo", prevStatus: null, handoffAt: null, needsApproval: false, blocks: next,
     ...(m.link && !isHttpUrl(r.link as string | null) ? { link: m.link } : {}),
@@ -1080,6 +1084,13 @@ export async function listUnseenChat(ownerId: string, limit = 30, staleMin = CHA
 export async function listPendingChat(ownerId: string, taskId: string | null, thread?: ChatThread): Promise<ChatMessage[]> {
   const rows = await sql()`select * from chat_messages where owner_id = ${ownerId} and ${taskId ? sql()`task_id = ${taskId}` : sql()`task_id is null`} ${taskId ? threadSql(thread) : sql()``} and role = 'user' and answered_at is null order by created_at`;
   return rows.map(rowToChat);
+}
+// paczka 70: identyczna wiadomość Piotra w tym samym miejscu (zadanie albo główna kanwa) z ostatnich 30 minut wciąż bez odpowiedzi
+export async function hasPendingSame(ownerId: string, taskId: string | null, text: string): Promise<boolean> {
+  const t = text.trim(); if (!t) return false;
+  const [r] = await sql()`select 1 from chat_messages where owner_id = ${ownerId} and ${taskId ? sql()`task_id = ${taskId}` : sql()`task_id is null`}
+    and role = 'user' and answered_at is null and btrim(text) = ${t} and created_at > now() - interval '30 minutes' limit 1`;
+  return !!r;
 }
 // paczka 57: wspólny krok wiadomości (wątek, do którego należą); null, gdy są bez kroku albo z różnych kroków
 export async function chatStepOf(ownerId: string, taskId: string, ids: string[]): Promise<string | null> {

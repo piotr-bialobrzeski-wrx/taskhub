@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import type { Block, Connection } from "@/lib/schema";
 import type { Draft } from "@/lib/agent/approval";
+import { dayOf } from "@/lib/sheet-month";
 import { bridgePrompt, bridgeWorkPrompt, sendPrompt, gitSend, isGitDraft, sendServers, repoOf, safeBranch, safeRepoPath, sha256Of, protocolOf, connectorProblem, knownApp, connectorNote } from "@/lib/bridge";
 
 // sesja Piotra w przeglądarce (ciasteczko) bez Next: przełącznik w teście
@@ -438,6 +439,27 @@ describe.skipIf(!DB)("mostek v2 na serwerze", async () => {
     const done = await callTool(client, "leave_step", { stepId: C, reason: "Ręcznie: w ClickUpie otwórz ticket i kliknij „Remove from parent”." });
     expect(done.text).toBe("Krok wrócił do Piotra z instrukcją.");
     expect(await step(t.id, C)).toMatchObject({ tool: "manual", status: "todo", link: "https://app.clickup.com/t/869fxxxxx" });
+    await sql()`delete from tasks where owner_id = ${owner}`;
+  });
+
+  // paczka 70 (pętla z 30.11): krok dnia wpisów czasu oddany „RĘCZNIE:” zostaje dniem w kalendarzu (szkic bez zgody na kartce),
+  // a powtórzona identyczna prośba w zadaniu, póki pierwsza czeka, nie trafia do kolejki drugi raz
+  it("paczka 70: szkic-arkusz dnia zostaje po „RĘCZNIE:”, powtórzona prośba nie idzie drugi raz", async () => {
+    const t = await repo.createTask(owner, { title: "Wpisy czasu: listopad 2026", steps: [{ title: "Zatwierdź wpisy czasu z 30 listopada", tool: "pirxey-time", needsApproval: true }] });
+    const [D] = t.steps.map((x) => x.id);
+    const day = draft({ app: "pirxey-time", action: "create" }, "", { columns: ["Data", "Opis", "Czas"], sheet: [{ kind: "date" }, { kind: "text" }, { kind: "duration" }], rows: [["2026-11-30", "Team sync", "0:30"]] } as Partial<Draft>);
+    await repo.updateStep(D, { status: "draft", blocks: [day] });
+    expect(await repo.approveDraft(owner, D)).toBe(true);
+    const done = await callTool(client, "leave_step", { stepId: D, reason: "RĘCZNIE: Wpisz godziny Od/Do w Pirxey Time. | https://time.pirxey.com/" });
+    expect(done.text).toBe("Krok wrócił do Piotra z instrukcją.");
+    const d = await step(t.id, D);
+    expect(d).toMatchObject({ tool: "manual", status: "todo", approvedAt: null });
+    expect(repo.draftOf(d)).toMatchObject({ status: "proposed", rows: [["2026-11-30", "Team sync", "0:30"]] });
+    expect(dayOf(d)).toBe("2026-11-30");
+    expect(await repo.hasPendingSame(owner, t.id, "Dodaj dzisiejszy dzień.")).toBe(false);
+    await repo.addChat(owner, t.id, "user", "Dodaj dzisiejszy dzień.");
+    expect(await repo.hasPendingSame(owner, t.id, " Dodaj dzisiejszy dzień. ")).toBe(true);
+    expect(await repo.hasPendingSame(owner, null, "Dodaj dzisiejszy dzień.")).toBe(false);
     await sql()`delete from tasks where owner_id = ${owner}`;
   });
 

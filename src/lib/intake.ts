@@ -28,6 +28,9 @@ export async function intake(ownerId: string, m: { typed: string; files: File[];
   const { typed, files, taskId, stepId } = m;
   if (!typed && !files.length) return { goTo: null, note: null };
   const text = typed || (files.length === 1 ? `Załącznik: ${files[0].name}` : `Załączniki: ${files.map((f) => f.name).join(", ")}`);
+  // paczka 70: ten sam tekst bez plików, gdy identyczna wiadomość w tym miejscu wciąż czeka na agenta, nie idzie drugi raz
+  // (30.11: cztery kliknięcia w kafelek „dziś: dodaj” dały cztery prośby i cztery przebiegi tego samego dnia)
+  if (!files.length && typed && await repo.hasPendingSame(ownerId, taskId, typed)) return { goTo: null, note: null };
   const ai = await aiFor(ownerId);
   if (!ai.enabled) {
     // bez klucza modelu: w zadaniu wiadomość czeka na agenta; na kanwie sam tekst czeka na agenta jako polecenie (paczka 29),

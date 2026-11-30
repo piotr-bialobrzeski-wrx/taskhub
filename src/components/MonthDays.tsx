@@ -19,14 +19,16 @@ const LABEL: Record<DayCell["kind"], string> = {
   sent: "wysłany", approved: "zatwierdzony", draft: "szkic", closed: "zamknięty bez wysyłki", missing: "brak kroku", today: "dziś: dodaj", free: "", future: "",
 };
 
+// paczka 70: po kliknięciu kafelek mówi „w kolejce” i nie wysyła drugi raz (30.11 cztery kliknięcia bez widocznej reakcji = cztery prośby)
 function Ask({ taskId, text, cell, label, hint }: { taskId: string; text: string; cell: DayCell; label: string; hint: string }) {
+  const [sent, setSent] = useState(false);
   return (
-    <form action={chat} className="md-form">
+    <form action={chat} className="md-form" onSubmit={(e) => { if (sent) e.preventDefault(); else setSent(true); }}>
       <input type="hidden" name="taskId" value={taskId} /><input type="hidden" name="text" value={text} />
-      <button type="submit" className={`md-day ${cell.kind}`} title={text}>
+      <button type="submit" className={`md-day ${cell.kind}`} title={sent ? "Prośba wysłana, agent zbiera wpisy" : text} disabled={sent} aria-busy={sent}>
         <span className="md-n">{cell.day}</span>
-        <b>{label}</b>
-        <span className="md-s">{hint}</span>
+        <b>{sent ? "w kolejce" : label}</b>
+        <span className="md-s">{sent ? "agent zbiera wpisy" : hint}</span>
       </button>
     </form>
   );
