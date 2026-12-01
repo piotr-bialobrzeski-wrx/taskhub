@@ -87,27 +87,43 @@ export const isWorkday = (iso: string) => weekday(iso) < 5 && !plHoliday(iso);
 
 // ---------- krok dnia ----------
 type Draft = Extract<Block, { type: "draft" }>;
-export type DayStep = Pick<Step, "id" | "title" | "status" | "blocks"> & Partial<Pick<Step, "approvedAt" | "sendStartedAt">>;
+export type DayStep = Pick<Step, "id" | "title" | "status" | "blocks"> & Partial<Pick<Step, "approvedAt" | "sendStartedAt" | "tool" | "due" | "dueKind">>;
+// paczka 76 (grudzień 2026): agent nie zawsze oznacza kolumny arkusza rodzajem (date, duration). Kolumna „Data” albo „Czas” zwykłym tekstem
+// też się liczy, żeby kalendarz działał na krokach takich, jakie są, bez poprawiania szkiców.
+const DATE_NAME = /^(data|date|dzień|dzien|day)$/i, DUR_NAME = /^(czas|czas trwania|duration|time spent)$/i;
+const colOf = (d: Draft, kind: string, name: RegExp) => {
+  const k = d.sheet?.findIndex((c) => c.kind === kind) ?? -1;
+  return k >= 0 ? k : (d.columns ?? []).findIndex((c) => name.test(c.trim()));
+};
+// data z komórki: 2026-12-01, 1.12.2026, 01.12.2026 → ISO; inaczej null
+export function isoDate(v: string): string | null {
+  const t = v.trim();
+  if (ISO.test(t)) return t;
+  const m = /^(\d{1,2})[./](\d{1,2})[./](\d{4})$/.exec(t);
+  return m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null;
+}
 // szkic-arkusz z kolumną daty: krok dnia
 // (wybór szkicu jak draftOf w agent/approval, bez jego importu: tamten ciągnie node:crypto, a arkusz działa w przeglądarce)
 export const sheetDraftOf = (s: Pick<Step, "blocks">): Draft | null => {
   const ds = (s.blocks ?? []).filter((b): b is Draft => b.type === "draft");
   const d = ds.find((x) => x.status === "sent") ?? ds.find((x) => x.status === "approved") ?? ds[0] ?? null;
-  return d?.sheet?.some((c) => c.kind === "date") && d.columns?.length ? d : null;
+  return d?.columns?.length && colOf(d, "date", DATE_NAME) >= 0 ? d : null;
 };
-// dzień kroku: najczęstsza data w wierszach (wpis ręczny do innego dnia nie przestawia kroku); bez wierszy null
-export function dayOf(s: Pick<Step, "blocks">): string | null {
+// termin kroku „w dniu” (YYYY-MM-DD) albo null
+const dueDay = (s: Partial<Pick<Step, "due" | "dueKind">>) => (s.dueKind === "on" && s.due && ISO.test(s.due.slice(0, 10)) ? s.due.slice(0, 10) : null);
+// dzień kroku: najczęstsza data w wierszach (wpis ręczny do innego dnia nie przestawia kroku); bez dat w wierszach termin „w dniu”; inaczej null
+export function dayOf(s: Pick<Step, "blocks"> & Partial<Pick<Step, "due" | "dueKind">>): string | null {
   const d = sheetDraftOf(s); if (!d) return null;
-  const col = d.sheet!.findIndex((c) => c.kind === "date");
+  const col = colOf(d, "date", DATE_NAME);
   const n = new Map<string, number>();
-  for (const r of d.rows ?? []) { const v = (r[col] ?? "").trim(); if (ISO.test(v)) n.set(v, (n.get(v) ?? 0) + 1); }
+  for (const r of d.rows ?? []) { const v = isoDate(r[col] ?? ""); if (v) n.set(v, (n.get(v) ?? 0) + 1); }
   let best: string | null = null, top = 0;
   for (const [k, c] of n) if (c > top || (c === top && best !== null && k < best)) { best = k; top = c; }
-  return best;
+  return best ?? dueDay(s);
 }
-// suma czasu wierszy (kolumna rodzaju duration) w minutach
+// suma czasu wierszy (kolumna rodzaju duration albo „Czas”) w minutach
 export function sheetMinutes(d: Draft): number {
-  const col = d.sheet?.findIndex((c) => c.kind === "duration") ?? -1;
+  const col = colOf(d, "duration", DUR_NAME);
   if (col < 0) return 0;
   return (d.rows ?? []).reduce((a, r) => a + (parseDuration(r[col] ?? "") ?? 0), 0);
 }
@@ -125,7 +141,7 @@ export function dayState(s: DayStep): DayState {
 // ---------- miesiąc ----------
 export type DayCell = {
   date: string; day: number; weekday: number;
-  kind: DayState | "missing" | "today" | "free" | "future";
+  kind: DayState | "planned" | "missing" | "today" | "free" | "future";   // planned = krok dnia jeszcze bez szkicu (paczka 76)
   holiday: string | null;
   step: { id: string; no: number; title: string } | null;
   rows: number; minutes: number;
@@ -133,7 +149,7 @@ export type DayCell = {
 };
 export type MonthView = {
   year: number; month: number; label: string; cells: DayCell[];
-  count: Record<DayState, number>; missing: string[]; minutes: number;
+  count: Record<DayState, number>; missing: string[]; minutes: number; planned: number;
 };
 const MONTHS = ["styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec", "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"];
 const MONTH_RE = new RegExp(`\\b(${MONTHS.join("|")})\\s+(\\d{4})\\b`, "i");
@@ -145,29 +161,41 @@ export function monthOf(task: { title: string; due: string | null }, days: strin
   return { year: Number(src.slice(0, 4)), month: Number(src.slice(5, 7)) };
 }
 
-// kalendarz miesiąca z kroków zadania; null = zadanie nie ma kroków-arkuszy z datą (zwykłe zadanie, panel nic nie pokazuje)
+// kalendarz miesiąca z kroków zadania; null = zadanie nie ma kroków-arkuszy z datą (zwykłe zadanie, panel nic nie pokazuje).
+// Paczka 76: krok dnia bez szkicu (zaplanowany na dzień terminem „w dniu”, to samo narzędzie co kroki z arkuszem) też ma swój dzień:
+// kafelek „zaplanowany”, a po kliknięciu jego karta. Tylko gdy zadanie ma już choć jeden krok-arkusz, więc zwykłe zadania z terminami kroków
+// nie dostają kalendarza.
 export function monthView(task: { title: string; due: string | null; steps: DayStep[] }, today: string): MonthView | null {
-  const days = task.steps.map((s, i) => ({ s, i, date: dayOf(s) })).filter((x): x is { s: DayStep; i: number; date: string } => !!x.date);
-  if (!days.length) return null;
-  const { year, month } = monthOf(task, days.map((x) => x.date), today);
+  type Day = { s: DayStep; i: number; date: string; sheet: boolean };
+  const sheets: Day[] = task.steps.map((s, i) => ({ s, i, date: dayOf(s), sheet: true })).filter((x): x is Day => !!x.date);
+  if (!sheets.length) return null;
+  const tools = new Set(sheets.map((x) => x.s.tool).filter(Boolean));
+  const plans: Day[] = task.steps.map((s, i) => ({ s, i, date: !sheetDraftOf(s) && s.status !== "done" && (!tools.size || tools.has(s.tool)) ? dueDay(s) : null, sheet: false }))
+    .filter((x): x is Day => !!x.date);
+  const { year, month } = monthOf(task, sheets.map((x) => x.date), today);
   const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const count: Record<DayState, number> = { sent: 0, approved: 0, draft: 0, closed: 0 };
   const cells: DayCell[] = [], missing: string[] = [];
-  let minutes = 0;
+  let minutes = 0, planned = 0;
   for (let d = 1; d <= last; d++) {
     const date = isoOf(utc(year, month, d)), wd = weekday(date), holiday = plHoliday(date);
-    const mine = days.filter((x) => x.date === date);
+    const mine = [...sheets.filter((x) => x.date === date), ...plans.filter((x) => x.date === date)];
     const first = mine[0];
     const cell: DayCell = { date, day: d, weekday: wd, kind: "future", holiday, step: null, rows: 0, minutes: 0, more: Math.max(0, mine.length - 1) };
-    if (first) {
+    if (first?.sheet) {
       const st = dayState(first.s), dr = sheetDraftOf(first.s)!;
       cell.kind = st; cell.step = { id: first.s.id, no: first.i + 1, title: first.s.title };
       cell.rows = dr.rows?.length ?? 0; cell.minutes = sheetMinutes(dr);
       count[st]++; minutes += cell.minutes;
+    } else if (first) {
+      // zaplanowany dzień: przeszły dzień roboczy bez szkicu dalej liczy się jako brakujący
+      cell.step = { id: first.s.id, no: first.i + 1, title: first.s.title };
+      if (date < today && wd < 5 && !holiday) { cell.kind = "missing"; missing.push(date); }
+      else { cell.kind = "planned"; planned++; }
     } else if (date === today) cell.kind = "today";
     else if (wd >= 5 || holiday) cell.kind = "free";
     else if (date < today) { cell.kind = "missing"; missing.push(date); }
     cells.push(cell);
   }
-  return { year, month, label: `${MONTHS[month - 1]} ${year}`, cells, count, missing, minutes };
+  return { year, month, label: `${MONTHS[month - 1]} ${year}`, cells, count, missing, minutes, planned };
 }
