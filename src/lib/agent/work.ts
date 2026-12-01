@@ -99,13 +99,15 @@ export type Sendable = { taskId: string; taskTitle: string; step: Step; draft: D
 export async function listSendable(ownerId: string, preloaded?: Task[]): Promise<Sendable[]> {
   const [tasks, openQ] = await Promise.all([preloaded ?? repo.listTasks(ownerId), repo.listQuestions(ownerId, { open: true })]);
   const unfinished = new Set(tasks.filter((t) => !t.doneAt && !t.deletedAt).map((t) => t.id));
-  const waiting = new Set(openQ.map((q) => q.taskId));
+  // paczka 74: zgodę Piotra na wysyłkę wstrzymuje tylko otwarte pytanie przy tym samym kroku; pytanie w innym kroku zadania
+  // (np. agent pyta o inne tickety) nie blokuje już zatwierdzonej wysyłki
+  const waitingStep = new Set(openQ.map((q) => q.stepId).filter((x): x is string => !!x));
   const out: Sendable[] = [];
   for (const t of tasks) {
-    if (t.doneAt || t.deletedAt || waiting.has(t.id) || t.dependsOn.some((d) => unfinished.has(d))) continue;
+    if (t.doneAt || t.deletedAt || t.dependsOn.some((d) => unfinished.has(d))) continue;
     for (const st of t.steps) {
       const d = draftOf(st);
-      if (d && isSendable(st) && !isPromptDraft(d, st.blocks) && st.dependsOn.every((x) => t.steps.find((y) => y.id === x)?.status === "done")) out.push({ taskId: t.id, taskTitle: t.title, step: st, draft: d, connectionId: st.connectionId });
+      if (d && isSendable(st) && !waitingStep.has(st.id) && !isPromptDraft(d, st.blocks) && st.dependsOn.every((x) => t.steps.find((y) => y.id === x)?.status === "done")) out.push({ taskId: t.id, taskTitle: t.title, step: st, draft: d, connectionId: st.connectionId });
     }
   }
   return out.sort((a, b) => (a.step.approvedAt ?? "").localeCompare(b.step.approvedAt ?? ""));

@@ -290,6 +290,17 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Etap 0: zgoda Piotra, tokeny bi
     expect(s.status).toBe("done"); expect(repo.draftOf(s)?.status).toBe("sent"); expect(s.link).toBeNull();
   });
 
+  it("paczka 74: pytanie w innym kroku zadania nie wstrzymuje zatwierdzonej wysyłki, pytanie przy tym kroku tak", async () => {
+    await sql()`delete from tasks where owner_id = ${owner}`;
+    const a = await proposed("Wysyłka z pytaniem obok", "Tekst A");
+    const otherId = (await repo.addSteps(a.taskId, [{ title: "Zdecyduj tickety", tool: "manual" }])).at(-1)!.id;
+    await repo.approveDraft(owner, a.stepId);
+    await repo.askQuestion(owner, { taskId: a.taskId, stepId: otherId, text: "Które tickety?", options: [{ label: "A" }, { label: "B" }] });
+    expect((await listSendable(owner)).map((x) => x.step.id)).toEqual([a.stepId]);
+    await repo.askQuestion(owner, { taskId: a.taskId, stepId: a.stepId, text: "Na pewno ten kanał?", options: [{ label: "Tak" }, { label: "Nie" }] });
+    expect((await listSendable(owner)).map((x) => x.step.id)).toEqual([]);
+  });
+
   it("token biegu wysyłki: tylko jego krok i zadanie, najwyżej jedno wzięcie, zamyka szkic jako wysłany", async () => {
     await sql()`delete from tasks where owner_id = ${owner}`;
     const a = await proposed("Wysyłka A", "Tekst A");
