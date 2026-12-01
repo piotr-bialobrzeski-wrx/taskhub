@@ -53,6 +53,8 @@ final class ProcessRunner {
     private var codexDone = false
     private var codexLast = ""
     private var codexFailure: String? = nil
+    private var codexHubOk = 0            // udane wywołania narzędzi Task Hub w biegu Codex
+    private var codexHubError: String? = nil   // pierwszy błąd wywołania Task Hub (np. brak zgody)
 
     private let queue = DispatchQueue(label: "taskhub.process")
     private let proc = Process()
@@ -231,6 +233,8 @@ final class ProcessRunner {
         let code: Int32 = proc.isRunning ? -1 : proc.terminationStatus
         if codex {
             // tura skończona wygrywa z wcześniejszym błędem (np. chwilowe zerwanie połączenia, po którym Codex sam ponowił)
+            // tura skończona, ale żadne narzędzie Task Hub nie przeszło: bieg nic nie zrobił, więc to błąd, nie „zrobione” (paczka 73)
+            if codexDone, codexHubOk == 0, let e = codexHubError { done(ProcessResult(ok: false, text: "\(CodexCLI.hubBlocked) (\(e.prefix(160)))")); return }
             if codexDone { done(ProcessResult(ok: true, text: codexLast)); return }
             if let f = codexFailure { done(ProcessResult(ok: false, text: f)); return }
         }
@@ -318,6 +322,7 @@ final class ProcessRunner {
             let kind = (item["type"] as? String) ?? (item["item_type"] as? String) ?? ""
             let started = (ev["type"] as? String) == "item.started"
             if kind == "mcp_tool_call", started, !killing { onStep(CodexCLI.label(tool: item["tool"] as? String ?? "narzędzie", arguments: item["arguments"])) }
+            else if kind == "mcp_tool_call", !started { codexHubCall(item) }
             else if kind == "web_search", started, !killing { onStep("wyszukiwanie: " + String(((item["query"] as? String) ?? "").prefix(60))) }
             else if kind == "agent_message", !started, let t = item["text"] as? String, !t.isEmpty { codexLast = t }
             else if kind == "error", !started, let t = item["message"] as? String, !t.isEmpty, codexLast.isEmpty { codexLast = "Codex: " + t }
@@ -325,6 +330,18 @@ final class ProcessRunner {
         case "turn.failed": codexDone = false; codexFailure = ((ev["error"] as? [String: Any])?["message"] as? String) ?? "Codex przerwał turę"
         case "error": codexFailure = (ev["message"] as? String) ?? "Codex zgłosił błąd"
         default: break
+        }
+    }
+
+    // koniec wywołania narzędzia MCP w biegu Codex: liczymy udane wywołania Task Hub i zapamiętujemy pierwszy błąd
+    private func codexHubCall(_ item: [String: Any]) {
+        if let srv = item["server"] as? String, srv != CodexCLI.hub { return }
+        let status = (item["status"] as? String) ?? ""
+        let err = (item["error"] as? [String: Any])?["message"] as? String ?? (item["error"] as? String)
+        if status == "failed" || err != nil {
+            if codexHubError == nil { codexHubError = err ?? "wywołanie nie powiodło się" }
+        } else if status == "completed" {
+            codexHubOk += 1
         }
     }
 

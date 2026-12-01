@@ -44,6 +44,8 @@ final class Bridge: ObservableObject {
     @Published private(set) var runLabel = ""        // co robi bieg, po ludzku
     @Published private(set) var codexState: CodexCLI.State? = nil   // nil = jeszcze nie sprawdzone
     @Published private(set) var codexNote = ""
+    private var claudeCheckAt: Date? = nil
+    private var claudeOut = false   // ostatni bieg albo próba Claude Code skończyły się wylogowaniem (paczka 73)
 
     private let store: Store
     private var loopTask: Task<Void, Never>? = nil
@@ -152,6 +154,7 @@ final class Bridge: ObservableObject {
     func poke() {
         guard running else { return }
         if state == .limit || state == .auth || state == .error || state == .offline || state == .stopped { state = .idle }
+        claudeCheckAt = nil   // „Sprawdź teraz” od razu sprawdza też, czy Claude Code jest zalogowany
         until = nil
         noSendsUntil = nil
         stuckKey = nil     // „Sprawdź teraz” puszcza też pracę, która ostatnio stała w miejscu
@@ -215,7 +218,18 @@ final class Bridge: ObservableObject {
         while !Task.isCancelled {
             var wait = 15.0
             do {
-                if let u = until, Date() >= u { until = nil; state = .idle; detail = "Próbuję ponownie." }
+                // paczka 73: po wylogowaniu Claude Code stan „wylogowany” zostaje w Task Hub (zamiast „weźmie w ciągu minuty”), aż Claude znów zadziała
+                if let u = until, Date() >= u { until = nil; if !claudeOut { state = .idle; detail = "Próbuję ponownie." } }
+                // wylogowany: co 5 minut krótkie sprawdzenie, bo praca może iść do GPT i bieg Claude'a długo nie przyjdzie
+                if claudeOut, (claudeCheckAt.map { Date().timeIntervalSince($0) >= 5 * 60 } ?? true), let bin = ClaudeCLI.find(store.cfg.claude) {
+                    claudeCheckAt = Date()
+                    if await ClaudeCLI.loggedIn(bin) == true {
+                        claudeOut = false
+                        probe = nil
+                        if state == .auth { state = .idle; detail = "" }
+                        Log.write("Claude Code znowu zalogowany")
+                    }
+                }
                 await refreshCodex()
                 let w = try await poll()
                 lastPoll = Date()
@@ -375,7 +389,9 @@ final class Bridge: ObservableObject {
             codexNote = "nie znaleziono Codex CLI"
             return
         }
-        let (st, note) = await CodexCLI.loginState(bin)
+        var (st, note) = await CodexCLI.loginState(bin)
+        // paczka 73: zalogowany, ale ostatni bieg nie mógł użyć narzędzi Task Hub: przez godzinę praca idzie do Claude'a
+        if st == .ready, let b = codexBlockedUntil, Date() < b { st = .auth; note = "nie może używać narzędzi Task Hub (do \(ClaudeCLI.hhmm(b))), więc pracuje Claude" }
         if st != codexState { Log.write("Codex: \(note)") }
         codexState = st
         codexNote = note
@@ -492,7 +508,7 @@ final class Bridge: ObservableObject {
         let pr: Probe
         do { pr = try await ensureProbe(bin) } catch {
             let msg = error.localizedDescription
-            if ClaudeCLI.isAuth(msg) { return hold(.auth, "wylogowany", 5 * 60) }
+            if ClaudeCLI.isAuth(msg) { claudeOut = true; return hold(.auth, "wylogowany", 5 * 60) }
             return hold(.error, msg, 10 * 60)
         }
         if Task.isCancelled { return .error }
@@ -623,7 +639,8 @@ final class Bridge: ObservableObject {
             detail = ""
             note = "zatrzymany w Task Hub"
         } else if result.ok {
-            state = .idle
+            if !viaCodex { claudeOut = false }
+            state = claudeOut ? .auth : .idle   // paczka 73: udany bieg GPT nie ukrywa, że Claude Code jest wylogowany
             until = nil
             runs += 1
             detail = ""
@@ -647,6 +664,15 @@ final class Bridge: ObservableObject {
                 until = limitUntil ?? Date().addingTimeInterval(30 * 60)
                 detail = "limit Claude"
             }
+        } else if viaCodex && result.text.hasPrefix(CodexCLI.hubBlocked) {
+            // paczka 73: Codex skończył turę bez żadnego udanego wywołania Task Hub (np. brak zgody na narzędzia): nic nie zrobił,
+            // więc bieg to błąd (wiadomość wraca do kolejki), a na godzinę Task Hub kieruje pracę do Claude'a
+            outcome = .error
+            state = claudeOut ? .auth : .idle
+            until = Date().addingTimeInterval(20)
+            detail = claudeOut ? "wylogowany" : ""
+            codexBlockedUntil = Date().addingTimeInterval(60 * 60)
+            await refreshCodex(force: true)
         } else if viaCodex && (codexMissing || ClaudeCLI.isAuth(result.text)) {
             // Codex wylogowany albo zniknął: Claude działa dalej, więc mostek nie staje; puls zgłosi nowy stan i Task Hub odda pracę Claude'owi
             outcome = .error
@@ -657,6 +683,7 @@ final class Bridge: ObservableObject {
             codexMissing = false
             await refreshCodex(force: true)
         } else if ClaudeCLI.isAuth(result.text) {
+            claudeOut = true
             outcome = .auth
             state = .auth
             until = Date().addingTimeInterval(5 * 60)
@@ -686,6 +713,7 @@ final class Bridge: ObservableObject {
 
     // bieg Codex (przełącznik GPT): ten sam prompt z Task Hub, token biegu w zmiennej środowiska, tylko konektor Task Hub
     private var codexMissing = false
+    private var codexBlockedUntil: Date? = nil
     private func runCodex(id: String, j: [String: Any], maxMin: Int) async -> ProcessResult {
         guard let bin = CodexCLI.find(store.cfg.codex) else {
             codexMissing = true

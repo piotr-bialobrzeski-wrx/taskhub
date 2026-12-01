@@ -76,6 +76,20 @@ enum ClaudeCLI {
         return (false, String((text.isEmpty ? "Claude Code nie odpowiedział" : text).prefix(240)))
     }
 
+    // paczka 73: czy Claude Code jest znowu zalogowany? Jedno krótkie pytanie do najtańszego modelu, bez narzędzi i serwerów MCP.
+    // true = odpowiedział, false = dalej wylogowany, nil = inny błąd (sieć, limit): nie zmieniamy stanu
+    static func loggedIn(_ bin: String) async -> Bool? {
+        let f: URL
+        do { f = try Policy.writeFile(["mcpServers": [String: Any]()], name: "auth-mcp.json") } catch { return nil }
+        defer { Policy.remove([f]) }
+        let args = ["-p", "Odpowiedz jednym słowem: OK", "--output-format", "stream-json", "--verbose", "--max-turns", "1", "--no-session-persistence",
+                    "--permission-mode", "dontAsk", "--tools", "", "--strict-mcp-config", "--mcp-config", f.path, "--setting-sources", "user", "--model", "haiku"]
+        let runner = ProcessRunner(bin: bin, args: args, cwd: Store.workDir.path, env: env(), maxSeconds: 60, stallSeconds: 60)
+        let r = await runner.run { _ in }
+        if r.ok { return true }
+        return isAuth(r.text) ? false : nil
+    }
+
     // flagi z `claude --help` (np. --effort, --fallback-model): starsza wersja Claude Code nie zna nowej flagi i bieg padłby od razu
     static func helpFlags(_ bin: String) async -> Set<String> {
         let runner = ProcessRunner(bin: bin, args: ["--help"], cwd: Store.workDir.path, env: env(), maxSeconds: 20, stallSeconds: 20, json: false, maxText: 40_000)
