@@ -13,6 +13,7 @@ import { isModelName, MAX_ESCALATION, normalizeLevel } from "./agent/models";
 import { nextDue, parseDueKind, parseRepeat, type DueKind, type Repeat } from "./due";
 import { dayKey } from "./clock";
 import { queryWords, rankHits, stem, type HistoryHit } from "./agent/history";
+import { claimOfRun, conflicts, type Claim } from "./parallel";
 export { approvalSig, approvalValid, draftOf, draftsOf, isSendable, optionLabel, optionsOf } from "./agent/approval";
 
 type Row = Record<string, unknown>;
@@ -1392,20 +1393,23 @@ export type RunKind = "work" | "send";
 export type RunStep = { first: string; at: string; what: string };
 // model, effort: co bieg dostał; focus: grupa pracy „model|wysiłek” (list_work biegu pokazuje tylko ją); modelUsed: pełna nazwa z Claude Code
 export type RunModel = { model: string; effort: string; focus: string; fallback: string };
-export type BridgeRun = { id: string; bridge: string; startedAt: string; touchedAt: string; endedAt: string | null; outcome: string | null; note: string | null; taskId: string | null; stepId: string | null; kind?: RunKind; markAt?: string | null; closeAt?: string | null; steps?: Record<string, RunStep>; stopAt?: string | null; stoppable?: boolean; model?: string | null; effort?: string | null; focus?: string | null; fallback?: string | null; modelUsed?: string | null };
+export type BridgeRun = { id: string; bridge: string; startedAt: string; touchedAt: string; endedAt: string | null; outcome: string | null; note: string | null; taskId: string | null; stepId: string | null; kind?: RunKind; markAt?: string | null; closeAt?: string | null; steps?: Record<string, RunStep>; stopAt?: string | null; stoppable?: boolean; model?: string | null; effort?: string | null; focus?: string | null; fallback?: string | null; modelUsed?: string | null; item?: string | null; lockTask?: string | null; lockStep?: string | null };
 const rowToRun = (r: Row): BridgeRun => ({ id: r.id as string, bridge: r.bridge as string, startedAt: iso(r.startedAt) as string, touchedAt: iso(r.touchedAt) as string, endedAt: iso(r.endedAt), outcome: (r.outcome as string) ?? null, note: (r.note as string) ?? null, taskId: (r.taskId as string) ?? null, stepId: (r.stepId as string) ?? null, kind: r.kind === "send" ? "send" : "work", markAt: iso(r.markAt), closeAt: iso(r.closeAt), steps: (r.steps as Record<string, RunStep>) ?? {}, stopAt: iso(r.stopAt), stoppable: r.stoppable === true,
-  model: (r.model as string) ?? null, effort: (r.effort as string) ?? null, focus: (r.focus as string) ?? null, fallback: (r.fallback as string) ?? null, modelUsed: (r.modelUsed as string) ?? null });
+  model: (r.model as string) ?? null, effort: (r.effort as string) ?? null, focus: (r.focus as string) ?? null, fallback: (r.fallback as string) ?? null, modelUsed: (r.modelUsed as string) ?? null,
+  item: (r.item as string) ?? null, lockTask: (r.lockTask as string) ?? null, lockStep: (r.lockStep as string) ?? null });
 // pause: Piotr zatrzymał bieg w Task Hub („Zatrzymaj” w dymku pracy): mostek nie bierze nowej pracy do tej chwili, chyba że Piotr napisze wcześniej
-export type BridgeStatus = { alive: boolean; seenAt: string | null; name: string | null; meta: Record<string, unknown>; run: BridgeRun | null; pause: string | null };
+// runs (paczka 75): wszystkie otwarte biegi, od najstarszego; run = pierwszy z nich (miejsca, które pokazują jeden bieg)
+export type BridgeStatus = { alive: boolean; seenAt: string | null; name: string | null; meta: Record<string, unknown>; run: BridgeRun | null; runs: BridgeRun[]; pause: string | null };
 
 export async function bridgeSeen(tokenId: string, meta: Record<string, unknown>): Promise<void> {
   await sql()`update api_tokens set seen_at = now(), last_used_at = now(), meta = meta || ${sql().json(meta as never)} where id = ${tokenId} and kind = 'bridge'`;
 }
 export async function bridgeStatus(ownerId: string, aliveMs: number): Promise<BridgeStatus> {
   const [t] = await sql()`select name, seen_at, meta from api_tokens where owner_id = ${ownerId} and kind = 'bridge' and seen_at is not null order by seen_at desc limit 1`;
-  const [r] = await sql()`select b.*, exists(select 1 from api_tokens k where k.kind = 'run' and k.scope->>'runId' = b.id::text and k.scope->>'kind' = 'work') as stoppable from bridge_runs b where b.owner_id = ${ownerId} and b.ended_at is null limit 1`;
+  const rs = await sql()`select b.*, exists(select 1 from api_tokens k where k.kind = 'run' and k.scope->>'runId' = b.id::text and k.scope->>'kind' = 'work') as stoppable from bridge_runs b where b.owner_id = ${ownerId} and b.ended_at is null order by b.started_at, b.id`;
+  const runs = rs.map(rowToRun);
   const seenAt = t ? (iso(t.seenAt) as string) : null;
-  return { alive: !!seenAt && Date.now() - new Date(seenAt).getTime() < aliveMs, seenAt, name: t ? (t.name as string) : null, meta: t ? ((t.meta as Record<string, unknown>) ?? {}) : {}, run: r ? rowToRun(r) : null, pause: await stopPause(ownerId) };
+  return { alive: !!seenAt && Date.now() - new Date(seenAt).getTime() < aliveMs, seenAt, name: t ? (t.name as string) : null, meta: t ? ((t.meta as Record<string, unknown>) ?? {}) : {}, run: runs[0] ?? null, runs, pause: await stopPause(ownerId) };
 }
 // meta mostka, który odezwał się ostatnio (np. stan Codex na Macu, paczka 40): jedno małe zapytanie, bez biegu i przerwy
 export async function bridgeMeta(ownerId: string, aliveMs: number): Promise<Record<string, unknown> | null> {
@@ -1413,18 +1417,54 @@ export async function bridgeMeta(ownerId: string, aliveMs: number): Promise<Reco
   return t ? ((t.meta as Record<string, unknown>) ?? {}) : null;
 }
 export async function expireBridgeRuns(ownerId: string, staleMin: number): Promise<number> {
-  const rows = await sql()`update bridge_runs set ended_at = now(), outcome = 'stale' where owner_id = ${ownerId} and ended_at is null and touched_at < now() - make_interval(mins => ${staleMin}) returning id, started_at, kind, step_id, outcome, note`;
-  for (const r of rows) await requeueChat(ownerId, r.startedAt as Date);
+  const rows = await sql()`update bridge_runs set ended_at = now(), outcome = 'stale' where owner_id = ${ownerId} and ended_at is null and touched_at < now() - make_interval(mins => ${staleMin}) returning id, started_at, kind, step_id, outcome, note, item, lock_task`;
+  for (const r of rows) await requeueRunChat(ownerId, r);
   await afterRuns(ownerId, rows);
   return rows.length;
 }
-// stepId: krok biegu wysyłki (ustala też zadanie); bieg pracy wiąże się z krokiem sam, z notatek mostka
-export async function startBridgeRun(ownerId: string, tokenId: string | null, bridge: string, kind: RunKind = "work", stepId: string | null = null, m: RunModel | null = null): Promise<BridgeRun | null> {
+// stepId: krok biegu wysyłki (ustala też zadanie); bieg pracy wiąże się z krokiem sam, z notatek mostka.
+// par (paczka 75): bez niego bieg starej aplikacji, który rusza tylko, gdy nic innego nie pracuje (i blokuje wszystko).
+// Z nim: najwyżej par.max otwartych biegów, a pozycja par.claim nie może kolidować z żadnym (ten sam krok, całe zadanie, stary bieg).
+// Sprawdzenie i zapis w jednej transakcji z blokadą na właściciela, więc dwa komputery ani dwa miejsca w aplikacji nie wezmą tego samego.
+export async function startBridgeRun(ownerId: string, tokenId: string | null, bridge: string, kind: RunKind = "work", stepId: string | null = null, m: RunModel | null = null,
+  par?: { max: number; claim: Claim }): Promise<BridgeRun | null> {
   const [s] = stepId ? await sql()`select s.id, s.task_id from steps s join tasks t on t.id = s.task_id where s.id = ${stepId} and t.owner_id = ${ownerId}` : [];
-  const [r] = await sql()`insert into bridge_runs (owner_id, token_id, bridge, kind, step_id, task_id, model, effort, focus, fallback)
-    values (${ownerId}, ${tokenId}, ${bridge.slice(0, 80)}, ${kind}, ${s?.id ?? null}, ${s?.taskId ?? null}, ${m?.model || null}, ${m?.effort || null}, ${m?.focus ?? null}, ${m?.fallback || null})
-    on conflict (owner_id) where ended_at is null do nothing returning *`;
-  return r ? rowToRun(r) : null;
+  const c = par?.claim ?? null;
+  return sql().begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${"bridge_runs:" + ownerId}))`;
+    const open = await tx`select item, lock_task, lock_step from bridge_runs where owner_id = ${ownerId} and ended_at is null`;
+    if (!c) { if (open.length) return null; }
+    else if (open.length >= par!.max || open.some((o) => conflicts(c, claimOfRun({ item: o.item as string | null, lockTask: o.lockTask as string | null, lockStep: o.lockStep as string | null })))) return null;
+    const [r] = await tx`insert into bridge_runs (owner_id, token_id, bridge, kind, step_id, task_id, model, effort, focus, fallback, item, lock_task, lock_step)
+      values (${ownerId}, ${tokenId}, ${bridge.slice(0, 80)}, ${kind}, ${s?.id ?? null}, ${s?.taskId ?? null}, ${m?.model || null}, ${m?.effort || null}, ${m?.focus ?? null}, ${m?.fallback || null},
+        ${c?.key ?? null}, ${c?.taskId || null}, ${c?.stepId || null})
+      returning *`;
+    return r ? rowToRun(r) : null;
+  });
+}
+// paczka 75: czy krok zablokował inny otwarty bieg jednej pozycji (ten krok albo całe jego zadanie). Bieg bez pozycji (stara aplikacja)
+// i bieg, który sam nie ma pozycji, niczego tu nie blokują: stara aplikacja i tak pracuje sama
+export async function stepBusyElsewhere(ownerId: string, runId: string, stepId: string): Promise<boolean> {
+  const [me] = await sql()`select item from bridge_runs where id = ${runId} and owner_id = ${ownerId}`;
+  if (!me?.item) return false;
+  const [r] = await sql()`select 1 from bridge_runs b, steps s where s.id = ${stepId}::uuid and b.owner_id = ${ownerId} and b.ended_at is null and b.stop_at is null and b.id <> ${runId}
+    and b.item is not null and b.lock_task = s.task_id and (b.lock_step = s.id or b.lock_step is null) limit 1`;
+  return !!r;
+}
+// pozycje kolejki zatrzymane przez Piotra („Zatrzymaj” przy biegu) w ostatnich minutach, jeśli od tego czasu nic nie napisał:
+// ich nie bierze żaden bieg do końca przerwy, reszta pracy idzie dalej (paczka 75)
+export async function stoppedItems(ownerId: string): Promise<Set<string>> {
+  const rows = await sql()`select b.item from bridge_runs b where b.owner_id = ${ownerId} and b.item is not null and b.stop_at > now() - make_interval(mins => ${STOP_PAUSE_MIN})
+    and not exists(select 1 from chat_messages m where m.owner_id = ${ownerId} and m.role = 'user' and m.created_at > b.stop_at)`;
+  return new Set(rows.map((r) => r.item as string));
+}
+// wiadomości wzięte w biegu bez odpowiedzi wracają do kolejki; bieg jednej pozycji oddaje tylko wiadomości swojego zadania (albo głównej kanwy),
+// bo obok mogą pracować inne biegi, które wzięły swoje wiadomości
+async function requeueRunChat(ownerId: string, r: Row): Promise<void> {
+  const item = (r.item as string | null) ?? null;
+  if (!item) return requeueChat(ownerId, r.startedAt as Date);
+  if (item === "chat:canvas") { await sql()`update chat_messages set seen_at = null where owner_id = ${ownerId} and task_id is null and role = 'user' and answered_at is null and seen_at is not null and seen_at >= ${r.startedAt as Date}`; return; }
+  if (item.startsWith("chat:") && r.lockTask) await sql()`update chat_messages set seen_at = null where owner_id = ${ownerId} and task_id = ${r.lockTask as string} and role = 'user' and answered_at is null and seen_at is not null and seen_at >= ${r.startedAt as Date}`;
 }
 // po biegu: jego tokeny przestają działać; bieg wysyłki, po którym krok nie jest zrobiony, cofa zgodę, którą wziął, i zostawia notatkę w rozmowie (bez ponawiania).
 // Wysyłkę potwierdzoną przez mostek (completeSend) trzeba zapisać przed zakończeniem biegu.
@@ -1508,8 +1548,9 @@ export async function stopRun(ownerId: string, runId: string): Promise<string | 
   return pauseEnd(r.stopAt as Date);
 }
 // przerwa po „Zatrzymaj”: do STOP_PAUSE_MIN od zatrzymania, chyba że Piotr od tego czasu napisał (wtedy mostek rusza od razu); koniec przerwy albo null
+// Paczka 75: tylko bieg starej aplikacji (bez pozycji) wstrzymuje całą pracę; zatrzymany bieg jednej pozycji wstrzymuje tylko ją (stoppedItems)
 export async function stopPause(ownerId: string): Promise<string | null> {
-  const [r] = await sql()`select b.stop_at from bridge_runs b where b.owner_id = ${ownerId} and b.stop_at > now() - make_interval(mins => ${STOP_PAUSE_MIN})
+  const [r] = await sql()`select b.stop_at from bridge_runs b where b.owner_id = ${ownerId} and b.item is null and b.stop_at > now() - make_interval(mins => ${STOP_PAUSE_MIN})
     and not exists(select 1 from chat_messages m where m.owner_id = ${ownerId} and m.role = 'user' and m.created_at > b.stop_at) order by b.stop_at desc limit 1`;
   return r ? pauseEnd(r.stopAt as Date) : null;
 }
@@ -1523,7 +1564,7 @@ export async function touchBridgeRun(ownerId: string, id: string, note?: string,
 }
 // otwarty, niezatrzymany bieg pracy (stary mostek v1 woła MCP tokenem mostka, nie biegu: jego wywołania liczą się do tego biegu)
 export async function openRunId(ownerId: string): Promise<string | null> {
-  const [r] = await sql()`select id from bridge_runs where owner_id = ${ownerId} and ended_at is null and stop_at is null and kind = 'work' limit 1`;
+  const [r] = await sql()`select id from bridge_runs where owner_id = ${ownerId} and ended_at is null and stop_at is null and kind = 'work' order by started_at limit 1`;
   return r ? (r.id as string) : null;
 }
 // ślad wywołania MCP w biegu, jednym zapisem: krok „teraz” (stepId + taskId; end = ten krok się skończył; samo taskId = zadanie, krok zostaje, gdy jego),
@@ -1554,11 +1595,11 @@ export async function stepOpened(ownerId: string, taskId: string, stepId: string
   await sql()`update steps s set opened_at = now() from tasks t where t.id = s.task_id and s.id = ${stepId} and t.id = ${taskId} and t.owner_id = ${ownerId} and s.agent_at > coalesce(s.opened_at, '-infinity'::timestamptz)`;
 }
 export async function endBridgeRun(ownerId: string, id: string, outcome: string, note?: string, opts: { untouched?: boolean } = {}): Promise<boolean> {
-  const rows = await sql()`update bridge_runs set ended_at = now(), touched_at = now(), outcome = ${outcome.slice(0, 20)}, note = coalesce(${note?.slice(0, 600) ?? null}, note) where id = ${id} and owner_id = ${ownerId} and ended_at is null returning id, started_at, kind, step_id, outcome, note`;
+  const rows = await sql()`update bridge_runs set ended_at = now(), touched_at = now(), outcome = ${outcome.slice(0, 20)}, note = coalesce(${note?.slice(0, 600) ?? null}, note) where id = ${id} and owner_id = ${ownerId} and ended_at is null returning id, started_at, kind, step_id, outcome, note, item, lock_task`;
   // „ostatnio: model · wysiłek” na krokach, których bieg dotknął (bieg z modelem od Task Hub)
   if (rows.length) await sql()`update steps s set last_run = jsonb_build_object('model', coalesce(b.model_used, b.model), 'effort', b.effort, 'at', now())
     from bridge_runs b where b.id = ${id} and b.model is not null and (s.id::text in (select jsonb_object_keys(b.steps)) or s.id = b.step_id)`;
-  if (rows.length) await requeueChat(ownerId, rows[0].startedAt as Date);   // wiadomości wzięte w tym biegu bez odpowiedzi wracają do kolejki
+  if (rows.length) await requeueRunChat(ownerId, rows[0]);   // wiadomości wzięte w tym biegu bez odpowiedzi wracają do kolejki
   await afterRuns(ownerId, rows, opts);
   return rows.length > 0;
 }

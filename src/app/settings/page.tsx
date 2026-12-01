@@ -37,6 +37,7 @@ function More({ id, title, children }: { id: string; title: string; children: Re
 function bridgeLine(b: repo.BridgeStatus): string {
   const st = b.meta.state as string | undefined, until = b.meta.until as string | undefined;
   if (!b.alive) return b.seenAt ? `nieaktywny, ostatni sygnał ${ago(b.seenAt)}` : "nie uruchomiony";
+  if (b.runs.length > 1) return `pracuje naraz nad ${b.runs.length} rzeczami (od ${fmtTime(b.runs[0].startedAt)})`;
   if (b.run) return `pracuje${b.run.model ? ` na ${runLabel(b.run.modelUsed ?? b.run.model, b.run.effort)}` : ""}${b.run.note ? `: ${b.run.note}` : ""} (od ${fmtTime(b.run.startedAt)})`;
   if (st === "limit") return `czeka, limit Claude${until ? ` do ${fmtTime(until)}` : ""}`;
   if (st === "auth") return "Claude Code wylogowany: w Terminalu wpisz claude, potem /login";

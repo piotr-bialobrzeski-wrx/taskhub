@@ -14,6 +14,7 @@ import { type Step, type Task } from "./schema";
 import { bridgeHold, busyWith, queueWho, type Queue, type Worker } from "./auto";
 import { BRIDGE_ALIVE_MS } from "./bridge";
 import { liveActivity } from "./live";
+import { openRuns, runFor } from "./parallel";
 
 export async function aiFor(ownerId: string): Promise<Ai> {
   const [u] = await (await import("./db")).sql()`select settings from users where id = ${ownerId}`;
@@ -51,8 +52,8 @@ export async function layoutPreset(ownerId: string, key: PresetKey): Promise<voi
   if (key === "state") {
     const [questions, st, stepChat] = await Promise.all([repo.listQuestions(ownerId, { open: true }), repo.bridgeStatus(ownerId, BRIDGE_ALIVE_MS), repo.listPendingStepChat(ownerId)]);
     const q = new Map<string, number>(); questions.forEach((x) => q.set(x.taskId, (q.get(x.taskId) ?? 0) + 1));
-    const run = liveActivity(st.run), asked = stepAsked(stepChat);
-    look = (s) => taskTile(s, b.tasks, q.get(s.task.id) ?? 0, run, 0, asked).look;
+    const runs = openRuns(st).map(liveActivity), asked = stepAsked(stepChat);
+    look = (s) => taskTile(s, b.tasks, q.get(s.task.id) ?? 0, runs.find((r) => r?.taskId === s.task.id) ?? null, 0, asked).look;
   }
   const today = dayKey(new Date());
   const tasks = open.map((s) => {
@@ -78,7 +79,7 @@ export async function bundle(ownerId: string, full: string | null = null): Promi
 export async function taskQueue(ownerId: string, taskId: string, thread?: repo.ChatThread): Promise<Queue | null> {
   const [pending, st, tasks] = await Promise.all([repo.listPendingChat(ownerId, taskId, thread), repo.bridgeStatus(ownerId, BRIDGE_ALIVE_MS), repo.listTasks(ownerId)]);
   if (!pending.length) return null;
-  const w: Worker = { alive: st.alive, name: st.name, run: liveActivity(st.run), hold: bridgeHold(st.meta, st.pause) };
+  const w: Worker = { alive: st.alive, name: st.name, run: liveActivity(runFor(st, taskId)), hold: bridgeHold(st.meta, st.pause) };
   return queueWho(w, taskId, pending.length, busyWith(w.run, tasks));
 }
 

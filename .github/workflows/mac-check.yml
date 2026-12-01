@@ -1,0 +1,30 @@
+# Paczka 75: sprawdzenie, czy aplikacja na Maca się kompiluje, na gałęziach roboczych (bez wydania).
+# Wydanie robi mac-app.yml dopiero po wdrożeniu (push do main); tu tylko swiftc, żeby błąd wyszedł przed wdrożeniem.
+name: mac-check
+
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["macos/**", ".github/workflows/mac-check.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kompilacja (arm64)
+        run: |
+          cd macos
+          SDK="$(xcrun --show-sdk-path --sdk macosx)"
+          swiftc --version
+          mkdir -p out
+          swiftc -swift-version 5 -parse-as-library -target "arm64-apple-macos13.0" -sdk "$SDK" -module-name TaskHub \
+            -framework AppKit -framework WebKit -framework SwiftUI -framework Carbon -framework ServiceManagement -framework Combine -framework UserNotifications -framework CryptoKit \
+            -o out/TaskHub Sources/*.swift

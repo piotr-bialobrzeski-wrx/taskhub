@@ -15,6 +15,7 @@ import { codexStateOf, runnerOf } from "@/lib/agent/runner";
 import { ARCHIVE_AFTER_MS, isArchivedDone } from "@/lib/search-core";
 import { BRIDGE_ALIVE_MS } from "@/lib/bridge";
 import { liveActivity, liveKey } from "@/lib/live";
+import { openRuns, runFor } from "@/lib/parallel";
 import { LivePoll } from "@/components/LivePoll";
 import { cpuLog, cpuStart } from "@/lib/cpu";
 import { liveConfig, realtimeSocket } from "@/lib/live-signal";
@@ -30,8 +31,10 @@ export default async function Home({ searchParams }: { searchParams: Promise<Boa
   const o = await requireOwner();
   const [b, chatLog, groups, questions, bridge, stamp, pending, canvasPending, stepChat] = await Promise.all([bundle(o.id), repo.listChat(o.id, null, 8), repo.listGroups(o.id, null), repo.listQuestions(o.id, { open: true }), repo.bridgeStatus(o.id, BRIDGE_ALIVE_MS), repo.changeStamp(o.id, null), repo.countPendingChat(o.id), repo.listPendingChat(o.id, null), repo.listPendingStepChat(o.id)]);
   const asked = stepAsked(stepChat);
-  const run = liveActivity(bridge.run);
-  const aq = await agentQueue(o.id, run, b.tasks);
+  // paczka 75: kilka biegów naraz; na głównej kanwie pigułka pokazuje bieg wiadomości z kanwy albo pierwszy, kafelek zadania swój bieg
+  const runsNow = openRuns(bridge).map(liveActivity).filter((x): x is NonNullable<typeof x> => !!x);
+  const run = liveActivity(runFor(bridge, null));
+  const aq = await agentQueue(o.id, [run ?? runsNow[0] ?? null, ...runsNow], b.tasks);
   // wiadomość z kanwy czeka na Claude albo Claude właśnie ją robi (paczka 29): ten sam dymek pracy co w zadaniu
   const w: Worker = { alive: bridge.alive, name: bridge.name, run, hold: bridgeHold(bridge.meta, bridge.pause) };
   const work = workBubble({ task: { id: "", steps: [] }, w, pending: canvasPending, busy: busyWith(run, b.tasks), queue: aq });
@@ -57,9 +60,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<Boa
   cpuLog("page /", t0);
   return (
     <>
-    <LivePoll taskId={null} liveKey={liveKey(stamp, bridge.run, bridge.alive)} active={!!run || pending.size > 0 || canvasPending.length > 0} refreshAt={archiveAt} live={sig} />
+    <LivePoll taskId={null} liveKey={liveKey(stamp, bridge.runs, bridge.alive)} active={runsNow.length > 0 || pending.size > 0 || canvasPending.length > 0} refreshAt={archiveAt} live={sig} />
     <Board
-      tasks={onBoard.map((s) => taskTile(s, all, qCount.get(s.task.id) ?? 0, run, pending.get(s.task.id) ?? 0, asked))}
+      tasks={onBoard.map((s) => taskTile(s, all, qCount.get(s.task.id) ?? 0, runsNow.find((r) => r.taskId === s.task.id) ?? null, pending.get(s.task.id) ?? 0, asked))}
       groups={groups.map((g) => ({ id: g.id, name: g.name, color: g.color, x: g.x, y: g.y, w: g.w, h: g.h, members: g.members, auto: g.auto, lane: g.lane }))}
       projects={b.projects.map((p) => ({ id: p.id, name: p.name, color: p.color, weight: p.weight, language: p.language, companyId: p.companyId }))}
       companies={b.companies.map((c) => ({ id: c.id, name: c.name, sphere: c.sphere, note: c.note, ended: !!c.endedAt }))}

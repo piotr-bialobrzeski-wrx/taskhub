@@ -37,20 +37,25 @@ export function activityText(note: string | null | undefined): Activity | null {
 
 // to, co mostek robi teraz, w kształcie dla kafelka i panelu; null, gdy nie ma otwartego biegu.
 // steps: kroki, których bieg dotknął (świecą na kanwie); stoppable: bieg pracy v2, który Piotr może zatrzymać w Task Hub
-export type LiveActivity = { text: string; detail: string | null; since: string; stepId: string | null; taskId: string | null; bridge: string; runId?: string; kind?: "work" | "send"; steps?: Record<string, RunStep>; stoppable?: boolean };
+export type LiveActivity = { text: string; detail: string | null; since: string; stepId: string | null; taskId: string | null; bridge: string; runId?: string; kind?: "work" | "send"; steps?: Record<string, RunStep>; stoppable?: boolean; item?: string | null };
 // bieg zatrzymany w Task Hub (stopAt) już nie pracuje, choć aplikacja na Macu jeszcze nie zgłosiła końca
 export function liveActivity(run: BridgeRun | null | undefined): LiveActivity | null {
   if (!run || run.endedAt || run.stopAt) return null;
   const a = activityText(run.note) ?? { text: "pracuje", detail: null };
-  return { text: a.text, detail: a.detail, since: run.startedAt, stepId: run.stepId, taskId: run.taskId, bridge: run.bridge, runId: run.id, kind: run.kind ?? "work", steps: run.steps ?? {}, stoppable: !!run.stoppable };
+  return { text: a.text, detail: a.detail, since: run.startedAt, stepId: run.stepId, taskId: run.taskId ?? run.lockTask ?? null, bridge: run.bridge, runId: run.id, kind: run.kind ?? "work", steps: run.steps ?? {}, stoppable: !!run.stoppable, item: run.item ?? null };
 }
 // czynność z numerem kroku, nad którym trwa („układa kartkę kroku 03”); na kafelku tego kroku słowo „kroku” odpada
 export const nowText = (a: Pick<LiveActivity, "text">, idx: number | null) => (idx && / kroku$/.test(a.text) ? `${a.text} ${String(idx).padStart(2, "0")}` : a.text);
 export const onTileText = (text: string) => text.replace(/ kroku$/, "");
 
 // klucz odświeżania: stempel zmian w bazie + bieg mostka (id, ostatnia notatka, krok „teraz”, dotknięte kroki) + czy mostek żyje; inny klucz = przeglądarka ma odświeżyć stronę
-export const liveKey = (stamp: string, run: BridgeRun | null | undefined, alive: boolean) => {
-  const steps = run?.steps ? Object.values(run.steps) : [];
-  const newest = steps.reduce((m, s) => (s.at > m ? s.at : m), "");
-  return `${stamp}|${run && !run.endedAt && !run.stopAt ? `${run.id}:${run.note ?? ""}:${run.stepId ?? ""}:${steps.length}:${newest}` : ""}|${alive ? 1 : 0}`;
+// paczka 75: kilka biegów naraz, więc klucz składa się ze wszystkich otwartych
+export const liveKey = (stamp: string, runs: BridgeRun[] | BridgeRun | null | undefined, alive: boolean) => {
+  const one = (run: BridgeRun) => {
+    const steps = run.steps ? Object.values(run.steps) : [];
+    const newest = steps.reduce((m, s) => (s.at > m ? s.at : m), "");
+    return !run.endedAt && !run.stopAt ? `${run.id}:${run.note ?? ""}:${run.stepId ?? ""}:${steps.length}:${newest}` : "";
+  };
+  const list = (Array.isArray(runs) ? runs : runs ? [runs] : []).map(one).filter(Boolean);
+  return `${stamp}|${list.join(",")}|${alive ? 1 : 0}`;
 };

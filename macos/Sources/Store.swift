@@ -17,6 +17,9 @@ struct Config: Codable, Equatable {
     var toolFolders: [String] = Config.defaultToolFolders()   // foldery z narzędziami (np. ~/world): serwery MCP z ich .mcp.json i wiedza do czytania
     var toolSkip: [String] = []      // serwery z folderów z narzędziami wyłączone w Ustawieniach (nazwa serwera)
     var quickBar = Shortcut.quickBar // skrót szybkiego paska
+    var parallel = Config.parallelDefault   // paczka 75: ile biegów Claude/GPT naraz (1–10)
+    static let parallelDefault = 5
+    static let parallelMax = 10
 
     init() {}
 
@@ -37,6 +40,7 @@ struct Config: Codable, Equatable {
         toolFolders = (try? c.decodeIfPresent([String].self, forKey: .toolFolders)) ?? Config.defaultToolFolders()
         toolSkip = (try? c.decodeIfPresent([String].self, forKey: .toolSkip)) ?? []
         quickBar = (try? c.decodeIfPresent(Shortcut.self, forKey: .quickBar)) ?? Shortcut.quickBar
+        parallel = min(Config.parallelMax, max(1, (try? c.decodeIfPresent(Int.self, forKey: .parallel)) ?? Config.parallelDefault))
     }
 
     // Pirxey World (paczka 22): ~/world z plikiem .mcp.json, gdy jest na tym Macu

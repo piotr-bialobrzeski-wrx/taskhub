@@ -16,6 +16,7 @@ import { bridgeHold, bridgeLabel, busyWith, noStepsWho, queueWho, shortTitle, ty
 import { BRIDGE_ALIVE_MS, CLOUD_STALE_MIN, connectorIssue, protocolOf } from "@/lib/bridge";
 import { draftOf, draftsOf, optionsOf, wasSent } from "@/lib/agent/approval";
 import { liveActivity, liveKey } from "@/lib/live";
+import { openRuns, runFor, runForStep } from "@/lib/parallel";
 import { LivePoll } from "@/components/LivePoll";
 import { cpuLog, cpuStart } from "@/lib/cpu";
 import { liveConfig, realtimeSocket } from "@/lib/live-signal";
@@ -89,10 +90,12 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const feed = agentFeed(chatLog, Date.now(), (id) => stepWaits(t.steps.find((s) => s.id === id)));
   const origin = appUrl();
   // kto pracuje teraz (mostek na komputerze z bieżącym biegiem albo automat o pełnej godzinie) i nad czym
-  const w: Worker = { alive: bridge.alive, name: bridge.name, run: liveActivity(bridge.run), hold: bridgeHold(bridge.meta, bridge.pause) };
+  // paczka 75: kilka biegów naraz; w zadaniu liczy się bieg tego zadania (kroki świecą każdy od swojego biegu)
+  const runsNow = openRuns(bridge);
+  const w: Worker = { alive: bridge.alive, name: bridge.name, run: liveActivity(runFor(bridge, t.id)), hold: bridgeHold(bridge.meta, bridge.pause) };
   const busy = busyWith(w.run, b.tasks);
   const asked = stepAsked(pending);   // paczka 32: krok z wiadomością Piotra bez odpowiedzi czeka na agenta, nie na Piotra
-  const tiles = t.steps.map((s) => stepTile(t, s, b.tasks, w.run, asked.get(s.id) ?? null));
+  const tiles = t.steps.map((s) => stepTile(t, s, b.tasks, liveActivity(runForStep(runsNow, t.id, s.id)) ?? w.run, asked.get(s.id) ?? null));
   const stateOf = (s: Step) => tiles.find((x) => x.id === s.id)!.state;
   const waits = taskWaits(t, b.tasks);
   const bp = !t.steps.length && !t.doneAt ? breakdownPrompt(t, b.rules, { appUrl: origin, projectName: cur.project?.name, companyId: cur.project?.companyId ?? null }) : null;
@@ -102,7 +105,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   // Pasek: tylko to, czego dymek nie mówi (stan kroków widać po kolorach kafelków): czeka na inne zadanie, trwa wysyłka z tego zadania, zadanie bez kroków
   const who = bp ? noStepsWho(w, t.id, busy) : null;
   const queue = pending.length ? queueWho(w, t.id, pending.length, busy) : null;
-  const aq = await agentQueue(o.id, w.run, b.tasks);
+  const aq = await agentQueue(o.id, [w.run, ...runsNow.map(liveActivity)], b.tasks);
   const bubble = workBubble({ task: t, w, pending, busy, queue: aq });
   const sending = w.run && w.run.kind === "send" && w.run.taskId === t.id ? w.run : null;
   // pasek ma zawsze jedną krótką linię; pełne zdanie i szczegóły (ścieżki, polecenia) są w podpowiedzi po najechaniu
@@ -226,7 +229,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   cpuLog("page /tasks", t0);
   return (
     <>
-    <LivePoll taskId={t.id} liveKey={liveKey(stamp, bridge.run, bridge.alive)} active={!!w.run || !!bubble || pending.length > 0 || t.steps.some((s) => s.status === "handoff" || (!!s.cloud && s.cloud.state !== "auto")) || (!!bp && !t.doneAt)} live={sig} />
+    <LivePoll taskId={t.id} liveKey={liveKey(stamp, bridge.runs, bridge.alive)} active={!!w.run || !!bubble || pending.length > 0 || t.steps.some((s) => s.status === "handoff" || (!!s.cloud && s.cloud.state !== "auto")) || (!!bp && !t.doneAt)} live={sig} />
     <TaskCanvas
       project={cur.project ? { name: cur.project.name, color: projColor(cur.project.color) } : null}
       task={{ id: t.id, title: t.title, base: cur.score.base, eff: cur.score.eff, why: cur.score.why.map((w) => `${w.v > 0 ? "+" : ""}${w.v} ${w.txt}`).join("; "), state: taskStateOf(t, b.tasks), progress: { done: t.steps.filter((s) => s.status === "done").length, all: t.steps.length }, estText: estTextOf(t), activity: taskActivity(t.id, w.run), pending: pending.length }}

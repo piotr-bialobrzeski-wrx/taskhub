@@ -69,7 +69,9 @@ export function retryAfterLeft(leftAt: string, signalAt: string | null | undefin
 // kolejka agenta (paczka 18): każda pozycja listy pracy z kluczem; Piotr ustawia kolejność w panelu w lewym dolnym rogu (ustawienie queueOrder),
 // a lista pracy daje te pozycje na początek, w jego kolejności (sekcja NAJPIERW), i od nich bieg bierze model
 export type QueueKind = "chat" | "going" | "breakdown" | "answer" | "step" | "file" | "draft" | "title";
-export type QueueItem = { key: string; kind: QueueKind; taskId: string; taskTitle: string; stepId: string | null; label: string; rank: number; line: string; taken: boolean; choice: Choice | null };
+// lockStep (paczka 75): krok, który bieg tej pozycji blokuje (null = całe zadanie: rozpisanie, wiadomość do zadania, tytuł); sig: odcisk treści pozycji
+// (aplikacja na Macu nie bierze od razu drugi raz pozycji, która po udanym biegu wygląda tak samo)
+export type QueueItem = { key: string; kind: QueueKind; taskId: string; taskTitle: string; stepId: string | null; label: string; rank: number; line: string; taken: boolean; choice: Choice | null; lockStep: string | null; sig: string };
 export const QUEUE_KINDS: Record<QueueKind, string> = { chat: "odpowiedź na Twoją wiadomość", going: "krok w toku", breakdown: "rozpisanie na kroki", answer: "Twoja odpowiedź na pytanie", step: "krok do zrobienia", file: "plik na Macu", draft: "szkic do zatwierdzenia", title: "skrócenie tytułu" };
 export const queueOrderOf = (settings: Record<string, unknown>): string[] => (Array.isArray(settings.queueOrder) ? settings.queueOrder.filter((x): x is string => typeof x === "string") : []);
 // kolejność kolejki: najpierw pozycje ustawione przez Piotra (w jego kolejności), potem reszta tak, jak bierze ją agent (sekcje listy po kolei)
@@ -136,7 +138,8 @@ export async function gptRouting(ownerId: string, settings: Record<string, unkno
 // focus: bieg pracy mostka z doborem modelu widzi tylko swoją grupę („model|wysiłek”); resztę zrobi osobny bieg na modelu dobranym do niej
 // tasks: zadania już wczytane przez wołającego (bez kosza), żeby strona i puls mostka nie czytały całej bazy drugi raz
 // gpt: czy praca, którą zrobi Codex, idzie do osobnej grupy (bez podania: z ustawień i stanu Codex na Macu; bieg GPT zawsze)
-export async function workSummary(ownerId: string, opts: { peek?: boolean; audience?: WorkAudience; stepId?: string; focus?: string | null; tasks?: Task[]; gpt?: boolean } = {}): Promise<WorkSummary> {
+// item (paczka 75): bieg jednej pozycji kolejki widzi tylko ją; resztę robią inne biegi, czasem w tej samej chwili
+export async function workSummary(ownerId: string, opts: { peek?: boolean; audience?: WorkAudience; stepId?: string; focus?: string | null; item?: string | null; tasks?: Task[]; gpt?: boolean } = {}): Promise<WorkSummary> {
   const audience = opts.audience ?? "bridge-v1";
   if (audience === "send") return sendSummary(ownerId, opts.stepId);
   const sends = audience === "bridge-v1";   // tylko stary mostek wysyła z listy pracy; reszta nie widzi zatwierdzonych szkiców
@@ -156,34 +159,42 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   let skipped = 0;
   const items: QueueItem[] = [];
   // pozycja w grupie biegu (albo bez focus: zawsze); q: pozycja kolejki (bez q tylko liczy się do grup)
-  const take = (c: Choice | null, rank: number, q?: Omit<QueueItem, "rank" | "taken" | "choice">): boolean => {
+  type Q = Omit<QueueItem, "rank" | "taken" | "choice" | "lockStep" | "sig"> & { lockStep?: string | null; sig?: string };
+  const take = (c: Choice | null, rank: number, q?: Q): boolean => {
     if (c) seen.push({ rank, c, key: q?.key ?? null });
-    const ok = !opts.focus || (c?.key ?? "") === opts.focus;
+    const ok = (!opts.focus || (c?.key ?? "") === opts.focus) && (!opts.item || q?.key === opts.item);
     if (!ok) skipped++;
-    if (q && !items.some((x) => x.key === q.key)) items.push({ ...q, rank, taken: ok, choice: c });
+    if (q && !items.some((x) => x.key === q.key)) items.push({ ...q, rank, taken: ok, choice: c, lockStep: q.lockStep === undefined ? q.stepId : q.lockStep, sig: q.sig ?? q.key });
     return ok;
   };
+  // wiadomości jednego zadania to jedna pozycja: blokuje jeden krok, gdy wszystkie są przy nim, inaczej całe zadanie; odcisk = ich id
+  const chatOf = new Map<string, { ids: string[]; steps: Set<string | null> }>();
+  for (const m of allChat) { const e = chatOf.get(m.taskId) ?? { ids: [], steps: new Set() }; e.ids.push(m.id); e.steps.add(((m.actions as { stepId?: string } | null)?.stepId) ?? null); chatOf.set(m.taskId, e); }
+  const chatLock = (taskId: string) => { const e = chatOf.get(taskId); const one = e && e.steps.size === 1 ? [...e.steps][0] : null; return one ?? null; };
   const forStep = (st: Step, taskId: string) => (cfg ? stepChoice(cfg, st, { weight: weightOf.get(taskId) }) : null);
   // wiadomość albo odpowiedź przy kroku idzie na poziomie tego kroku (kartka Piotra co najmniej Analiza), bez kroku na Analizie
   const forTaskMsg = (taskId: string, stepId?: string | null) => { const st = stepId ? stepOf.get(stepId) : undefined; return viaGpt(cfg ? (st ? forStep(st, taskId) : choiceOf(cfg, "analysis")) : null); };
   const chatStep = (m: (typeof allChat)[number]) => (m.actions as { stepId?: string } | null)?.stepId ?? null;
-  const chat = allChat.filter((m) => take(forTaskMsg(m.taskId, chatStep(m)), 0, { key: `chat:${m.taskId}`, kind: "chat", taskId: m.taskId, taskTitle: m.taskTitle, stepId: chatStep(m), label: `Twoja wiadomość: „${m.text.replace(/\s+/g, " ").slice(0, 80)}”`, line: `wiadomość w zadaniu [${m.taskId}] „${m.taskTitle}” (sekcja WIADOMOŚCI PIOTRA)` }));
+  const chat = allChat.filter((m) => take(forTaskMsg(m.taskId, chatStep(m)), 0, { key: `chat:${m.taskId}`, kind: "chat", taskId: m.taskId, taskTitle: m.taskTitle, stepId: chatStep(m), label: `Twoja wiadomość: „${m.text.replace(/\s+/g, " ").slice(0, 80)}”`, line: `wiadomość w zadaniu [${m.taskId}] „${m.taskTitle}” (sekcja WIADOMOŚCI PIOTRA)`, lockStep: chatLock(m.taskId), sig: (chatOf.get(m.taskId)?.ids ?? []).join(",") }));
   // wiadomości z głównej kanwy i paska (paczka 29): jedna pozycja kolejki na całą kanwę, na Analizie
-  const commands = canvasChat.filter(() => take(viaGpt(cfg ? choiceOf(cfg, "analysis") : null), 0, { key: CANVAS_KEY, kind: "chat", taskId: "", taskTitle: "Główna kanwa", stepId: null, label: `Twoja wiadomość: „${canvasChat[0].text.replace(/\s+/g, " ").slice(0, 80)}”`, line: "wiadomość z głównej kanwy (sekcja WIADOMOŚCI Z GŁÓWNEJ KANWY)" }));
+  const commands = canvasChat.filter(() => take(viaGpt(cfg ? choiceOf(cfg, "analysis") : null), 0, { key: CANVAS_KEY, kind: "chat", taskId: "", taskTitle: "Główna kanwa", stepId: null, label: `Twoja wiadomość: „${canvasChat[0].text.replace(/\s+/g, " ").slice(0, 80)}”`, line: "wiadomość z głównej kanwy (sekcja WIADOMOŚCI Z GŁÓWNEJ KANWY)", sig: canvasChat.map((m) => m.id).join(",") }));
   const open = scoreAll(tasks, projects, samples).filter((s) => !s.task.doneAt && !s.task.deletedAt);
   const unfinished = new Set(tasks.filter((t) => !t.doneAt && !t.deletedAt).map((t) => t.id));
   const free = open.filter((s) => !s.task.dependsOn.some((d) => unfinished.has(d)));   // zadania, które nie czekają na inne zadania
   const [openQ, signals] = await Promise.all([repo.listQuestions(ownerId, { open: true }), repo.lastOwnerSignals(ownerId)]);
   const accessAt = bridgeAccessAt(settings);
   const waitingTask = new Set(openQ.map((q) => q.taskId));
+  // paczka 75: pytanie przy kroku wstrzymuje tylko ten krok (i kroki, do których prowadzi od niego strzałka); pytanie do całego zadania wstrzymuje zadanie
+  const waitingWhole = new Set(openQ.filter((q) => !q.stepId).map((q) => q.taskId));
+  const waitingStep = new Set(openQ.map((q) => q.stepId).filter((x): x is string => !!x));
   // rozpisanie zadania zawsze na Strategii
   const noSteps = free.filter((s) => !s.task.steps.length && !waitingTask.has(s.task.id) && take(viaGpt(cfg ? choiceOf(cfg, "strategy") : null), 3,
-    { key: `task:${s.task.id}`, kind: "breakdown", taskId: s.task.id, taskTitle: s.task.title, stepId: null, label: "Rozpisanie na kroki", line: `rozpisanie zadania [${s.task.id}] „${s.task.title}” (sekcja ZADANIA BEZ KROKÓW)` }));
+    { key: `task:${s.task.id}`, kind: "breakdown", taskId: s.task.id, taskTitle: s.task.title, stepId: null, label: "Rozpisanie na kroki", line: `rozpisanie zadania [${s.task.id}] „${s.task.title}” (sekcja ZADANIA BEZ KROKÓW)`, sig: `task:${s.task.id}:${s.task.title}` }));
   const attN = await repo.countAttachments(noSteps.map((s) => s.task.id));
   // tytuły zadań wpisane jako cała wiadomość Piotra (dłuższe niż 6 słów albo zdanie z kropką), których agent jeszcze nie skrócił
   // samo skrócenie tytułu to Mechanika
   const longTitles = open.filter((s) => !s.task.titleOriginal && isLongTitle(s.task.title) && take(viaGpt(cfg ? choiceOf(cfg, "mechanics") : null), 8,
-    { key: `title:${s.task.id}`, kind: "title", taskId: s.task.id, taskTitle: s.task.title, stepId: null, label: "Skrócenie tytułu", line: `tytuł zadania [${s.task.id}] (sekcja TYTUŁY DO SKRÓCENIA)` }));
+    { key: `title:${s.task.id}`, kind: "title", taskId: s.task.id, taskTitle: s.task.title, stepId: null, label: "Skrócenie tytułu", line: `tytuł zadania [${s.task.id}] (sekcja TYTUŁY DO SKRÓCENIA)`, sig: `title:${s.task.id}:${s.task.title}` }));
   const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
   const answered = allAnswered.filter((q) => take(forTaskMsg(q.taskId, q.stepId), 4,
     { key: `answer:${q.id}`, kind: "answer", taskId: q.taskId, taskTitle: titleOf.get(q.taskId) ?? "", stepId: q.stepId ?? null, label: `Twoja odpowiedź: „${String(q.answer ?? "").slice(0, 80)}”`, line: `odpowiedź na pytanie w zadaniu [${q.taskId}] (sekcja ODPOWIEDZI PIOTRA)` }));
@@ -192,8 +203,9 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   const KIND = new Map<string[], QueueKind>([[going, "going"], [ready, "step"], [files, "file"], [approval, "draft"]]);
   const SECTION = new Map<string[], string>([[going, "KROKI W TOKU"], [ready, "KROKI DO ZROBIENIA BEZ ZGODY"], [files, "PLIKI NA MACU"], [approval, "KROKI WYMAGAJĄCE ZGODY PIOTRA"]]);
   for (const s of free) {
-    if (waitingTask.has(s.task.id)) continue;
+    if (waitingWhole.has(s.task.id)) continue;
     for (const st of s.task.steps) {
+      if (waitingStep.has(st.id)) continue;
       // krok z aplikacją z konta Claude, z kodem, plikiem albo modelem wybranym na karcie zostaje przy Claude także po przełączeniu na GPT
       const c = gpt && gptCanStep(st) ? viaGpt(forStep(st, s.task.id)) : forStep(st, s.task.id);
       // grafiki kroku (paczka 29): agent ogląda tylko je; [] = krok bez grafik, brak listy = krok sprzed przypisywania
@@ -203,7 +215,8 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
       // zatwierdzone szkice do wysłania nie są pracą agenta (wysyła je osobny bieg), więc nie wchodzą do kolejki
       const add = (list: string[], l: string) => {
         const kind = KIND.get(list);
-        const q = kind ? { key: `step:${st.id}`, kind, taskId: s.task.id, taskTitle: s.task.title, stepId: st.id, label: `Krok ${String(n).padStart(2, "0")}: ${st.title}`, line: `krok [${st.id}] „${st.title}” w zadaniu [${s.task.id}] (sekcja ${SECTION.get(list)})` } : undefined;
+        const q = kind ? { key: `step:${st.id}`, kind, taskId: s.task.id, taskTitle: s.task.title, stepId: st.id, label: `Krok ${String(n).padStart(2, "0")}: ${st.title}`, line: `krok [${st.id}] „${st.title}” w zadaniu [${s.task.id}] (sekcja ${SECTION.get(list)})`,
+          sig: [st.id, st.status, st.title, st.detail ?? "", st.leftAt ?? "", st.handoffAt ?? "", (st.blocks ?? []).length].join("|") } : undefined;
         if (take(c, RANK.get(list) ?? 5, q)) list.push(l);
       };
       const depsDone = st.dependsOn.every((d) => s.task.steps.find((x) => x.id === d)?.status === "done");
@@ -254,7 +267,8 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
     files.length ? "PLIKI NA MACU (start_step → zapisz nowy plik narzędziem Write w folderze z linii „Foldery na pliki” na końcu polecenia → tę samą treść pokaż na kartce przez set_blocks jako klocek free → complete_step z polem file = pełna ścieżka; gdy folderu nie ma na liście: leave_step z powodem „Dodaj folder <ścieżka> w Ustawieniach aplikacji Task Hub na Macu (Foldery na pliki)” i polem needFolder (kind files, ta ścieżka)):\n" + files.join("\n") : "",
     approval.length ? "KROKI WYMAGAJĄCE ZGODY PIOTRA (przygotuj gotowy szkic przez set_blocks jako blok draft ze status proposed; niczego nie wysyłaj, krok sam przejdzie do zatwierdzenia):\n" + approval.join("\n") : "",
     longTitles.length ? `TYTUŁY DO SKRÓCENIA (update_task z nowym title, nic więcej; ${TITLE_RULE}; pierwotny tytuł zostaje zapisany sam):\n` + longTitles.map((s) => `- zadanie [${s.task.id}] „${s.task.title}”`).join("\n") : "",
-    openQ.length ? `ZADANIA CZEKAJĄCE NA ODPOWIEDŹ PIOTRA (pomiń): ${[...waitingTask].map((id) => `[${id}]`).join(", ")}` : "",
+    waitingWhole.size ? `ZADANIA CZEKAJĄCE NA ODPOWIEDŹ PIOTRA (pomiń): ${[...waitingWhole].map((id) => `[${id}]`).join(", ")}` : "",
+    waitingStep.size ? `KROKI CZEKAJĄCE NA ODPOWIEDŹ PIOTRA (pomiń; inne kroki tych zadań rób): ${[...waitingStep].map((id) => `[${id}]`).join(", ")}` : "",
   ].filter(Boolean).join("\n\n");
   // kolejność ustawiona przez Piotra: te pozycje na początku listy, a bieg bierze model pierwszej z nich
   const ordered = orderQueue(items, queueOrderOf(settings));
@@ -267,7 +281,9 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   for (const { c } of eff) if (!choices.some((x) => x.key === c.key)) choices.push(c);
   // bieg z doborem modelu: na początku listy, na czym pracuje i że reszta idzie osobnym biegiem
   const focus = opts.focus ? choices.find((c) => c.key === opts.focus) ?? null : null;
-  const head = opts.focus && total ? `TEN BIEG: ${focus ? runLabel(focus.model, focus.effort) : opts.focus.replace("|", " · ")}. Rób tylko pozycje z tej listy.${skipped ? ` Pozostałe (${skipped}) zrobi osobny bieg na modelu dobranym do ich poziomu, więc ich nie szukaj i nie bierz się za nie (także za kroki, które dodasz przy rozpisaniu).` : ""}\n\n` : "";
+  const one = opts.item ? items.find((x) => x.key === opts.item) : null;
+  const head = opts.item && total ? `TEN BIEG ROBI JEDNĄ POZYCJĘ: ${one ? one.line : opts.item}. Obok mogą w tej samej chwili pracować inne biegi, każdy nad swoją pozycją: nie bierz się za nic innego (także za kroki, które dodasz przy rozpisaniu; zrobią je osobne biegi) i nie zmieniaj kartek innych kroków, chyba że ta pozycja tego wymaga (np. Piotr prosi o to w wiadomości).\n\n`
+    : opts.focus && total ? `TEN BIEG: ${focus ? runLabel(focus.model, focus.effort) : opts.focus.replace("|", " · ")}. Rób tylko pozycje z tej listy.${skipped ? ` Pozostałe (${skipped}) zrobi osobny bieg na modelu dobranym do ich poziomu, więc ich nie szukaj i nie bierz się za nie (także za kroki, które dodasz przy rozpisaniu).` : ""}\n\n` : "";
   return { text: out ? head + firstText + out + "\n\n" + PLAIN_LANG : "Nic nie czeka na agenta.", counts, total, choices, sig: eff.map((x) => x.c.key).join(","), items: ordered };
 }
 
@@ -281,21 +297,27 @@ export const PLAIN_LANG = "JAK PISAĆ DO PIOTRA (kartka kroku, summary, powód o
 // i bieg do „Zatrzymaj” (runId, stoppable); kolejka nie powtarza bieżącej pozycji (krok biegu, a bez kroku rozpisanie i tytuł jego zadania)
 export type QueueEntry = { key: string; kind: string; taskId: string; taskTitle: string; stepId: string | null; label: string };
 export type QueueNow = { taskId: string | null; stepId?: string | null; taskTitle: string; label: string | null; since: string; what: string; runId: string | null; stoppable: boolean };
-export type AgentQueue = { now: QueueNow | null; items: QueueEntry[] };
-export type QueueRun = { taskId: string | null; stepId: string | null; since: string; kind?: string; text?: string; runId?: string; stoppable?: boolean };
+// working (paczka 75): wszystko, co pracuje teraz (kilka biegów naraz), od najstarszego; now = bieg ważny dla tego miejsca (albo pierwszy)
+export type AgentQueue = { now: QueueNow | null; working?: QueueNow[]; items: QueueEntry[] };
+export type QueueRun = { taskId: string | null; stepId: string | null; since: string; kind?: string; text?: string; runId?: string; stoppable?: boolean; item?: string | null };
 // czy pozycja kolejki to praca, którą bieg właśnie robi
 export const isRunItem = (x: { key: string; stepId: string | null }, run: QueueRun | null) =>
-  !!run && (run.stepId ? x.stepId === run.stepId && x.key === `step:${run.stepId}` : !!run.taskId && (x.key === `task:${run.taskId}` || x.key === `title:${run.taskId}`));
-// preloaded: zadania strony (bundle, także kosz); bez nich kolejka czyta bazę sama
-export async function agentQueue(ownerId: string, run: QueueRun | null, preloaded?: Task[]): Promise<AgentQueue> {
+  !!run && ((!!run.item && x.key === run.item) || (run.stepId ? x.stepId === run.stepId && x.key === `step:${run.stepId}` : !!run.taskId && (x.key === `task:${run.taskId}` || x.key === `title:${run.taskId}`)));
+// preloaded: zadania strony (bundle, także kosz); bez nich kolejka czyta bazę sama.
+// runs: wszystkie biegi, które pracują; pierwszy to ten pokazany w pigułce (strona podaje najpierw bieg swojego zadania)
+export async function agentQueue(ownerId: string, runs: QueueRun | null | (QueueRun | null)[], preloaded?: Task[]): Promise<AgentQueue> {
+  const list = (Array.isArray(runs) ? runs : [runs]).filter((r): r is QueueRun => !!r).filter((r, i, all) => !r.runId || all.findIndex((x) => x.runId === r.runId) === i);
   const live = preloaded?.filter((t) => !t.deletedAt);
-  const [w, tasks] = await Promise.all([workSummary(ownerId, { peek: true, audience: "work", tasks: live }), live ? Promise.resolve(live) : run?.taskId ? repo.listTasks(ownerId) : Promise.resolve([])]);
-  const t = run?.taskId ? tasks.find((x) => x.id === run.taskId) : null;
-  const sIdx = t && run?.stepId ? t.steps.findIndex((s) => s.id === run.stepId) : -1;
-  const what = !run ? "" : run.kind === "send" ? "wysyła" : t && !t.steps.length ? "rozpisuje kroki" : nowText({ text: run.text ?? "pracuje" }, sIdx >= 0 ? sIdx + 1 : null);
-  const now: QueueNow | null = run ? { taskId: run.taskId, stepId: run.stepId ?? null, taskTitle: t?.title ?? (run.kind === "send" ? "Wysyłka" : "Praca w tle"), label: sIdx >= 0 ? `Krok ${String(sIdx + 1).padStart(2, "0")}: ${t!.steps[sIdx].title}` : null, since: run.since,
-    what, runId: run.runId ?? null, stoppable: !!run.stoppable && run.kind !== "send" } : null;
-  const items = (w.items ?? []).filter((x) => !isRunItem(x, run))
+  const [w, tasks] = await Promise.all([workSummary(ownerId, { peek: true, audience: "work", tasks: live }), live ? Promise.resolve(live) : list.some((r) => r.taskId) ? repo.listTasks(ownerId) : Promise.resolve([])]);
+  const nowOf = (run: QueueRun): QueueNow => {
+    const t = run.taskId ? tasks.find((x) => x.id === run.taskId) : null;
+    const sIdx = t && run.stepId ? t.steps.findIndex((s) => s.id === run.stepId) : -1;
+    const what = run.kind === "send" ? "wysyła" : t && !t.steps.length ? "rozpisuje kroki" : nowText({ text: run.text ?? "pracuje" }, sIdx >= 0 ? sIdx + 1 : null);
+    return { taskId: run.taskId, stepId: run.stepId ?? null, taskTitle: t?.title ?? (run.kind === "send" ? "Wysyłka" : run.item === CANVAS_KEY ? "Główna kanwa" : "Praca w tle"), label: sIdx >= 0 ? `Krok ${String(sIdx + 1).padStart(2, "0")}: ${t!.steps[sIdx].title}` : null, since: run.since,
+      what, runId: run.runId ?? null, stoppable: !!run.stoppable && run.kind !== "send" };
+  };
+  const working = list.map(nowOf);
+  const items = (w.items ?? []).filter((x) => !list.some((r) => isRunItem(x, r)))
     .map((x) => ({ key: x.key, kind: QUEUE_KINDS[x.kind], taskId: x.taskId, taskTitle: x.taskTitle, stepId: x.stepId, label: x.label }));
-  return { now, items };
+  return { now: working[0] ?? null, working: [...working].sort((a, b) => a.since.localeCompare(b.since)), items };
 }

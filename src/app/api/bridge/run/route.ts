@@ -12,9 +12,11 @@ import type { Connection } from "@/lib/schema";
 import { normalizeTool, toolLabel } from "@/lib/schema";
 import { shortTitle } from "@/lib/auto";
 import { workSummary } from "@/lib/agent/work";
+import { cpuLog, cpuStart } from "@/lib/cpu";
 import { activeLimits, choiceOf, modelConfig, modelLabel, pickRun, runLabel, type RunPick } from "@/lib/agent/models";
 import { fmtTime } from "@/lib/clock";
 import { CODEX_DISABLED_TOOLS, codexEffort, gptModelName } from "@/lib/agent/runner";
+import { claimOfRun, conflicts, freeItems, parOf, sendClaim } from "@/lib/parallel";
 
 export const dynamic = "force-dynamic";
 const NO_STORE = { "cache-control": "no-store" };
@@ -26,7 +28,8 @@ async function busy(ownerId: string, run?: repo.BridgeRun | null) {
 export async function POST(req: Request) {
   const a = await authBridge(req);
   if (a instanceof Response) return a;
-  const body = (await req.json().catch(() => ({}))) as { bridge?: string; v?: number | string; kind?: string; caps?: unknown };
+  // par (aplikacja 0.1.29+, paczka 75): ile biegów naraz; avoid: pozycje, których aplikacja nie chce teraz (po udanym biegu wyglądają tak samo)
+  const body = (await req.json().catch(() => ({}))) as { bridge?: string; v?: number | string; kind?: string; caps?: unknown; par?: unknown; avoid?: unknown };
   const bridge = String(body.bridge || a.name || "mostek");
   await repo.expireBridgeRuns(a.ownerId, RUN_STALE_MIN);
   if (protocolOf(body.v) < 2) {
@@ -37,8 +40,10 @@ export async function POST(req: Request) {
   const kind = body.kind ?? "work";
   // caps (aplikacja 0.1.22+): „send-result” = szkic w poleceniu, wynik z ostatniej linii biegu, bez serwera Task Hub w biegu wysyłki
   const caps = Array.isArray(body.caps) ? body.caps.filter((c): c is string => typeof c === "string") : [];
-  if (kind === "send") return sendRun(a, bridge, caps.includes(SEND_RESULT_CAP));
+  const par = parOf(body.par);
+  if (kind === "send") return sendRun(a, bridge, caps.includes(SEND_RESULT_CAP), par);
   if (kind !== "work") return Response.json({ error: "kind: work albo send" }, { status: 400 });
+  if (par) return itemRun(a, bridge, par, Array.isArray(body.avoid) ? body.avoid.filter((x): x is string => typeof x === "string").slice(0, 200) : []);
   // dobór modelu: grupa pierwszej pozycji listy pracy, której model (albo zapasowy) nie jest w limicie; wszystkie w limicie = 429 z godziną powrotu
   const settings = await repo.userSettings(a.ownerId);
   const w = await workSummary(a.ownerId, { peek: true, audience: "work" });
@@ -83,9 +88,48 @@ async function refuse(ownerId: string, s: Sendable, why: string) {
   return Response.json({ error: note, step: { id: s.step.id, taskId: s.taskId } }, { status: 422 });
 }
 
-async function sendRun(a: BridgeAuth, bridge: string, direct = false): Promise<Response> {
-  const open = (await repo.bridgeStatus(a.ownerId, 0)).run;
-  if (open) return busy(a.ownerId, open);
+// Paczka 75: bieg jednej pozycji kolejki. Pierwsza pozycja w kolejności kolejki, która nie koliduje z otwartymi biegami (ten sam krok,
+// całe zadanie przy rozpisaniu i wiadomości), nie jest zatrzymana przez Piotra i której model nie jest w limicie. Nic wolnego = 204;
+// wszystkie wolne w limicie = 429 z godziną powrotu; wszystkie miejsca zajęte = 409
+async function itemRun(a: BridgeAuth, bridge: string, par: number, avoid: string[]): Promise<Response> {
+  const t0 = cpuStart();   // licznik procesora w Logs: każdy bieg naraz to jedno pełne liczenie listy pracy
+  try { return await itemRunInner(a, bridge, par, avoid); } finally { cpuLog("bridge/run item", t0); }
+}
+async function itemRunInner(a: BridgeAuth, bridge: string, par: number, avoid: string[]): Promise<Response> {
+  const [settings, st, stopped] = await Promise.all([repo.userSettings(a.ownerId), repo.bridgeStatus(a.ownerId, 0), repo.stoppedItems(a.ownerId)]);
+  if (st.pause) return new Response(null, { status: 204 });   // przerwa po „Zatrzymaj” biegu starej aplikacji
+  if (st.runs.length >= par) return busy(a.ownerId, st.runs[0]);
+  const w = await workSummary(a.ownerId, { peek: true, audience: "work" });
+  const skip = new Set([...stopped, ...avoid]);
+  const free = freeItems((w.items ?? []).map((x) => ({ ...x, key: x.key as string | null, taskId: x.taskId || null, stepId: x.lockStep })), st.runs.map(claimOfRun), skip);
+  if (!free.length) return new Response(null, { status: 204 });
+  const limits = activeLimits(settings.modelLimits);
+  let soonest: string | null = null;
+  for (const it of free) {
+    const pick = it.choice ? pickRun([it.choice], limits) : null;
+    if (pick && "blockedUntil" in pick) { if (!soonest || pick.blockedUntil < soonest) soonest = pick.blockedUntil; continue; }
+    const run = await repo.startBridgeRun(a.ownerId, a.tokenId, bridge, "work", null, pick ? runModel(pick) : null, { max: par, claim: { key: it.key, taskId: it.taskId, stepId: it.stepId } });
+    if (!run) continue;   // ktoś wziął w międzyczasie albo miejsca się skończyły: następna pozycja (startBridgeRun sprawdza oba)
+    const token = await repo.createRunToken(a.ownerId, { kind: "work", runId: run.id }, RUN_MAX_MIN + 10);
+    const item = { key: it.key, sig: it.sig, taskId: it.taskId, stepId: it.stepId, label: it.label, taskTitle: it.taskTitle };
+    if (pick?.choice.runner === "gpt") {
+      return Response.json({ run, kind: "work", runner: "codex", item, prompt: codexWorkPrompt(), mcp: mcpUrl(), token, maxMinutes: RUN_MAX_MIN, staleMinutes: RUN_STALE_MIN,
+        model: gptModelName(pick.model), effort: codexEffort(pick.choice.effort), fallbackModel: "", level: pick.choice.level, disabledTools: CODEX_DISABLED_TOOLS,
+        modelLabel: pick.limited ? `limit ${modelLabel(pick.limited.model)} do ${fmtTime(pick.limited.until)}` : runLabel(pick.model, pick.choice.effort) }, { headers: NO_STORE });
+    }
+    return Response.json({ run, kind: "work", runner: "claude", item, prompt: bridgeWorkPrompt(), mcp: mcpUrl(), token, maxMinutes: RUN_MAX_MIN, staleMinutes: RUN_STALE_MIN, ...modelFields(pick) }, { headers: NO_STORE });
+  }
+  if (soonest) return Response.json({ error: `limit modeli do ${fmtTime(soonest)}`, until: soonest, limit: true }, { status: 429, headers: NO_STORE });
+  const again = await repo.bridgeStatus(a.ownerId, 0);
+  return again.runs.length >= par ? busy(a.ownerId, again.runs[0]) : new Response(null, { status: 204 });
+}
+
+async function sendRun(a: BridgeAuth, bridge: string, direct = false, par: number | null = null): Promise<Response> {
+  const st = await repo.bridgeStatus(a.ownerId, 0);
+  // stara aplikacja: wysyłka tylko, gdy nic innego nie pracuje; nowa: wolne miejsce i krok, którego nie blokuje inny bieg
+  if (!par && st.run) return busy(a.ownerId, st.run);
+  if (par && st.runs.length >= par) return busy(a.ownerId, st.runs[0]);
+  const held = par ? st.runs.map(claimOfRun) : [];
   // najdawniej zatwierdzony szkic, którego żaden bieg jeszcze nie wziął, z krokami przed nim zrobionymi; szkic, który nie wychodzi
   // poza Task Hub (dokument, krok Piotra), nie ma czego wysyłać: zgoda go kończy, jak w starym mostku, i bierzemy następny.
   // Zatwierdzonego promptu dla agenta tu nie ma (listSendable go pomija): wykonuje go bieg pracy
@@ -93,6 +137,7 @@ async function sendRun(a: BridgeAuth, bridge: string, direct = false): Promise<R
   for (const x of await listSendable(a.ownerId)) {
     // szkic do „pliku” sprzed paczki 7: nic go nie wyśle; zgoda wraca z notatką, plik zapisuje krok „Plik na Macu”
     if (isLocalFile(x.draft.target.app)) { await repo.clearApproval(a.ownerId, x.step.id, { note: `Nie wysłałem „${shortTitle(x.step.title, 60)}”: to plik na Macu, nie wysyłka. Plik zapisuje krok „Plik na Macu”.` }); continue; }
+    if (held.some((c) => conflicts(sendClaim(x.taskId, x.step.id), c))) continue;   // krok albo jego zadanie robi teraz inny bieg
     if (isGitDraft(x.draft, x.step.blocks) || isExternalApp(x.draft.target.app)) { s = x; break; }
     if (await repo.markSendStarted(a.ownerId, x.step.id)) await repo.completeSend(a.ownerId, x.step.id, { summary: "Zatwierdzone; ten szkic nie idzie do żadnej aplikacji zewnętrznej." }, "owner");
   }
@@ -125,7 +170,7 @@ async function sendRun(a: BridgeAuth, bridge: string, direct = false): Promise<R
   const settings = git ? {} : await repo.userSettings(a.ownerId), cfg = modelConfig(settings);
   const sp = cfg ? pickRun([choiceOf(cfg, "mechanics", s.step.modelPick)], activeLimits(settings.modelLimits)) : null;
   const pick = sp && !("blockedUntil" in sp) ? sp : null;
-  const run = await repo.startBridgeRun(a.ownerId, a.tokenId, bridge, "send", s.step.id, pick ? runModel(pick) : null);
+  const run = await repo.startBridgeRun(a.ownerId, a.tokenId, bridge, "send", s.step.id, pick ? runModel(pick) : null, par ? { max: par, claim: sendClaim(s.taskId, s.step.id) } : undefined);
   if (!run) return busy(a.ownerId);
   // najwyżej raz: znacznik wysyłki ustawia się atomowo; gdy szkic zdążył się zmienić, bieg znika i nic nie leci
   if (!(await repo.markSendStarted(a.ownerId, s.step.id))) {

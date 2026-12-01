@@ -90,6 +90,12 @@ struct SettingsView: View {
                 if !claudeInfo.isEmpty { Text(claudeInfo).font(.system(size: 12)).foregroundColor(Theme.sub) }
                 TextField("Nazwa tego komputera", text: $store.cfg.name)
                 TextField("Model, gdy Task Hub go nie dobierze (puste = domyślny Claude Code)", text: $store.cfg.model, prompt: Text("np. sonnet"))
+                // paczka 75: kilka biegów naraz; kroki tego samego zadania czekają na siebie tylko przez strzałki na kanwie
+                Stepper(value: $store.cfg.parallel, in: 1...Config.parallelMax) {
+                    LabeledContent("Ile rzeczy naraz") { Text(store.cfg.parallel == 1 ? "1 (po kolei)" : "\(store.cfg.parallel)") }
+                }
+                Text("Tyle biegów Claude albo GPT może pracować jednocześnie, każdy nad innym krokiem. Krok czeka tylko na kroki, z których prowadzi do niego strzałka. Gdy Mac zwalnia albo szybko kończą się limity, zmniejsz tę liczbę.")
+                    .font(.system(size: 11.5)).foregroundColor(Theme.sub)
                 Toggle("Uruchamiaj Task Hub po zalogowaniu do Maca", isOn: $loginItem)
                     .onChange(of: loginItem) { v in setLogin(v) }
                 if !loginError.isEmpty { Text(loginError).font(.system(size: 12)).foregroundColor(Theme.danger) }

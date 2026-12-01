@@ -14,7 +14,8 @@ import type { AgentQueue, QueueEntry } from "@/lib/agent/work";
 import type { FeedItem } from "@/lib/feed";
 import { useMinutes } from "@/components/Activity";
 import { Icon } from "./ui";
-import { stepQueueState } from "@/lib/chat-side";
+import { stepQueueState, workingOn } from "@/lib/chat-side";
+import type { QueueNow } from "@/lib/agent/work";
 
 const OPEN_KEY = "th-queue-open";
 const OPEN_HEAD_KEY = "th-queue-open-head";   // panel pod licznikiem w nagłówku czatu: osobno, domyślnie zwinięty
@@ -100,6 +101,10 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
 
   const now = queue.now;
   const here = !!now && !!taskId && now.taskId === taskId;
+  // paczka 75: kilka biegów naraz; pigułka pokazuje jeden, „+N” mówi, ile pracuje obok, a panel ma listę „Pracuje teraz”
+  const working = queue.working ?? (now ? [now] : []);
+  const more = Math.max(0, working.length - 1);
+  const moreChip = more ? <span className="q-more" title={`Claude pracuje naraz nad ${working.length} rzeczami: rozwiń, żeby zobaczyć wszystkie`}>+{more}</span> : null;
   const stop = async (e: MouseEvent) => {
     e.stopPropagation();
     if (!now?.runId || !onStop) return;
@@ -133,6 +138,12 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
               )) : <div className="q-ev-row"><span className="q-ev-tx">Nic nowego</span></div>}
             </div>
           ) : null}
+          {working.length > 1 ? (
+            <div className="q-work" aria-label="Pracuje teraz">
+              <div className="q-lbl">Pracuje teraz ({working.length})</div>
+              {working.map((x) => <WorkRow key={x.runId ?? x.taskTitle + x.since} x={x} taskId={taskId} onGo={go} onStop={onStop} />)}
+            </div>
+          ) : null}
           <div className="q-lbl">{items.length ? `W kolejce (${items.length})` : "Kolejka jest pusta"}</div>
           {items.length ? (
             <ol className="q-ol">
@@ -146,7 +157,7 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
                     <span className="q-s">{it.label}</span>
                     <span className="q-k">{it.kind}</span>
                   </button>
-                  {i > 0 ? <button type="button" className="btn sm" disabled={busy} title="Przesuwa na pierwsze miejsce, po bieżącej pracy" onClick={() => toFront(it.key)}>Następne</button> : <span className="q-first">następne</span>}
+                  {i > 0 ? <button type="button" className="btn sm" disabled={busy} title="Przesuwa na pierwsze miejsce: Claude weźmie to przy najbliższym wolnym miejscu" onClick={() => toFront(it.key)}>Następne</button> : <span className="q-first">następne</span>}
                 </li>
               ))}
             </ol>
@@ -160,13 +171,14 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
         title={(now ? `Claude ${now.what}${here ? " w tym zadaniu" : ` w zadaniu „${now.taskTitle}”`}. ` : "") + (open ? "Zwiń kolejkę Claude" : "Pokaż kolejkę Claude")} onClick={toggle}>
         {now ? <span className="dots" aria-hidden="true"><i /><i /><i /></span> : null}
         <span className="q-hbtn-t">Kolejka</span>
+        {moreChip}
         {shown.length ? <span className={"q-new" + (need ? "" : " soft") + (ping ? " ping" : "")} title={need ? "Coś czeka na Ciebie" : "Nowe informacje"}>{shown.length}</span> : null}
         <span className="q-badge" title="W kolejce">{items.length}</span>
         <Icon k="chev" size={11} sw={2} />
       </button>
       {open ? (
         <div className="q-panel q-drop glass" role="region" aria-label="Kolejka Claude">
-          {now ? <div className="q-nowrow"><span className="dots" aria-hidden="true"><i /><i /><i /></span>{nowTwo}{stopBtn}</div> : null}
+          {now && working.length <= 1 ? <div className="q-nowrow"><span className="dots" aria-hidden="true"><i /><i /><i /></span>{nowTwo}{stopBtn}</div> : null}
           {body}
         </div>
       ) : null}
@@ -185,6 +197,7 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
         {now ? <>
           <span className="dots" aria-hidden="true"><i /><i /><i /></span>
           {nowTwo}
+          {moreChip}
           {stopBtn}
         </> : <span className="q-ind-t"><b>Kolejka Claude</b></span>}
         {shown.length ? <span className={"q-new" + (need ? "" : " soft") + (ping ? " ping" : "")} title={need ? "Coś czeka na Ciebie: rozwiń listę „Co się stało”" : "Nowe informacje: rozwiń listę „Co się stało”"}>{shown.length} nowe</span> : null}
@@ -195,13 +208,31 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
   );
 }
 
+// jeden bieg na liście „Pracuje teraz” (paczka 75): gdzie, co robi, od ilu minut, „Zatrzymaj” tylko ten bieg
+function WorkRow({ x, taskId, onGo, onStop }: { x: QueueNow; taskId: string | null; onGo: (x: QueueNow) => void; onStop?: (runId: string) => Promise<unknown> | void }) {
+  const min = useMinutes(x.since);
+  const [stopping, setStopping] = useState(false);
+  const here = !!taskId && x.taskId === taskId;
+  return (
+    <div className={"q-nowrow q-wrow" + (here ? " here" : "")}>
+      <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+      <span className="q-ind-two">
+        {x.taskId && !here ? <a className="q-ind-a" href={hrefOf(x) ?? undefined} onClick={(e) => { e.preventDefault(); onGo(x); }}>{x.taskTitle}</a> : <b>{here ? "W tym zadaniu" : x.taskTitle}</b>}
+        <span className="q-ind-sub"><span className="q-ind-w">{x.label ? `${x.label} · ` : ""}Claude {x.what}</span>{min !== null && min >= 1 ? <span className="q-ind-m">· {min} min</span> : null}</span>
+      </span>
+      {x.stoppable && x.runId && onStop ? <button type="button" className="btn ico q-stop" disabled={stopping} aria-label="Zatrzymaj" title="Przerywa tylko tę pracę. Inne biegi pracują dalej; ta rzecz wróci za 10 minut albo od razu, gdy napiszesz."
+        onClick={async () => { setStopping(true); try { await onStop(x.runId!); } finally { setStopping(false); } }}><Icon k="stop" size={12} sw={1.6} /></button> : null}
+    </div>
+  );
+}
+
 // Paczka 52 (krok 04): status otwartego kroku w czacie, nad polem wpisywania (tam, gdzie „Claude pracuje”):
 // Claude robi ten krok albo krok czeka w kolejce („2. z 4”, kto teraz pracuje, „Następne”). Gdy kroku nie ma w kolejce, nic nie rysuje.
 export function StepQueueStatus({ queue, stepId, taskId, onNext, onStop }: {
   queue: AgentQueue; stepId: string; taskId: string; onNext?: (key: string) => Promise<unknown> | void; onStop?: (runId: string) => Promise<unknown> | void;
 }) {
-  const now = queue.now;
   const st = stepQueueState(queue, stepId);
+  const now = st?.kind === "working" ? workingOn(queue, stepId) : queue.now;
   const mine = st?.kind === "working";
   const min = useMinutes(mine ? now!.since : "");
   const [busy, setBusy] = useState(false);

@@ -37,8 +37,10 @@ export function writeChatSide(v: { w?: number; open?: boolean }, s: Store | null
 
 // Status otwartego kroku w czacie (krok 04 paczki 52): Claude go robi, czeka w kolejce (miejsce i klucz do „Następne”) albo nic.
 export type StepQueueState = { kind: "working" } | { kind: "wait"; pos: number; of: number; key: string } | null;
+// paczka 75: krok robi któryś z biegów pracujących naraz (working), nie tylko ten w pigułce
+export const workingOn = (q: AgentQueue, stepId: string) => (q.now && q.now.stepId === stepId ? q.now : (q.working ?? []).find((x) => x.stepId === stepId) ?? null);
 export function stepQueueState(q: AgentQueue, stepId: string): StepQueueState {
-  if (q.now && q.now.stepId === stepId) return { kind: "working" };
+  if (workingOn(q, stepId)) return { kind: "working" };
   const i = q.items.findIndex((x) => x.stepId === stepId);
   return i < 0 ? null : { kind: "wait", pos: i + 1, of: q.items.length, key: q.items[i].key };
 }

@@ -10,7 +10,13 @@
 // Paczka 40: drugi wykonawca, Codex CLI. Mostek co kilka minut sprawdza, czy Codex jest zainstalowany i zalogowany kontem ChatGPT,
 // i zgłasza to w pulsie (codex=ready|auth|missing). Gdy Piotr wybrał w Task Hub „GPT”, serwer daje bieg z runner=codex i mostek
 // uruchamia codex exec zamiast Claude Code; wysyłki i kroki z aplikacjami z konta Claude dalej robi Claude.
+// Paczka 75 (0.1.29): kilka biegów naraz (Ustawienia → „Ile rzeczy naraz”, domyślnie 5). Każdy bieg bierze z Task Hub jedną pozycję
+// kolejki (krok, rozpisanie, wiadomość); Task Hub pilnuje, żeby dwa biegi nie pracowały w tym samym kroku, a krok ze strzałką od
+// niezrobionego kroku nie wchodzi do kolejki. Wysyłki zatwierdzonych szkiców idą po jednej naraz (commit w repozytorium nie znosi dwóch naraz).
 import Foundation
+
+// pozycja kolejki z pulsu (paczka 75): klucz, odcisk treści, czy da się ją teraz wziąć
+struct WorkItem { var key: String; var sig: String; var free: Bool }
 
 struct BridgeWork {
     var pending: Int
@@ -25,6 +31,29 @@ struct BridgeWork {
     var liveTopic: String = ""
     var liveSafeMs: Int = 0       // przy działającym kanale pytamy sami najwyżej co tyle
     var stamp: String = ""        // skrót odcisku bazy: zmiana bez sygnału = kanał nie działa
+    var parallel = false          // paczka 75: serwer umie biegi naraz (podał slots)
+    var items: [WorkItem] = []
+    var sendsFree = 0
+}
+
+// jeden trwający bieg (paczka 75: może ich być kilka naraz)
+@MainActor
+final class RunSlot {
+    let id: String
+    let kind: Bridge.Kind
+    let item: String?          // pozycja kolejki, którą bieg wziął (nil = stary serwer: cała kolejka)
+    let sig: String?
+    let label: String
+    var detail = ""
+    var runner: ProcessRunner? = nil
+    var gitSend: GitSend? = nil
+    var userStopped = false
+    var serverStopped = false
+    var bridgeOff = false      // mostek wyłączony w trakcie biegu
+    var planFailed = false
+    var task: Task<Void, Never>? = nil
+    init(id: String, kind: Bridge.Kind, item: String?, sig: String?, label: String) { self.id = id; self.kind = kind; self.item = item; self.sig = sig; self.label = label }
+    func kill(_ why: String, wait: Bool = false) { runner?.kill(why, wait: wait); gitSend?.cancel() }
 }
 
 @MainActor
@@ -41,7 +70,9 @@ final class Bridge: ObservableObject {
     @Published private(set) var busyBy: String? = nil
     @Published private(set) var runs = 0             // udane biegi od startu
     @Published private(set) var isRunningNow = false // trwa bieg (Claude albo commit): „Zatrzymaj bieg” w menu i w powiadomieniu
-    @Published private(set) var runLabel = ""        // co robi bieg, po ludzku
+    @Published private(set) var runLabel = ""        // co robi bieg, po ludzku (przy kilku: ile ich i co)
+    @Published private(set) var running = 0          // paczka 75: ile biegów trwa teraz
+    private(set) var slots: [RunSlot] = []
     @Published private(set) var codexState: CodexCLI.State? = nil   // nil = jeszcze nie sprawdzone
     @Published private(set) var codexNote = ""
     private var claudeCheckAt: Date? = nil
@@ -50,16 +81,14 @@ final class Bridge: ObservableObject {
     private let store: Store
     private var loopTask: Task<Void, Never>? = nil
     private var sleeper: Task<Void, Never>? = nil
-    private var current: ProcessRunner? = nil
-    private var gitSend: GitSend? = nil
-    private var userStopped = false
-    private var serverStopped = false                // Piotr wycofał zgodę na szkic w Task Hub: bieg przerwany bez 10-minutowej przerwy
-    private var runId: String? = nil                 // trwający bieg (do odpowiedzi „cancel” na touch)
+    private var wakeAsked = false                    // bieg się skończył w trakcie pytania: następne czekanie od razu przerwane
+    // paczka 75: pozycje, które po udanym biegu wyglądają tak samo (bieg niczego nie ruszył): nie bierzemy ich od razu znowu
+    private var doneSig: [String: String] = [:]      // pozycja → odcisk z chwili, gdy jej bieg skończył się udanie
+    private var avoid: [String: (sig: String, until: Date)] = [:]
     private var lastWorkKey: String? = nil           // odcisk listy pracy, z którą ruszył ostatni udany bieg pracy
     private var stuckKey: String? = nil              // ta sama lista pracy po udanym biegu: bieg niczego nie ruszył, nie powtarzamy go od razu
     private var stuckUntil: Date? = nil
     private let stuckHold: Double = 20 * 60
-    private var planFailed = false                   // zasad biegu nie dało się zbudować: bieg nie ruszył
     private var probe: Probe? = nil                  // ostatnia próba Claude Code (narzędzia, konektory, tryb)
     private var noSendsUntil: Date? = nil            // serwer nie dał wysyłki (204): przez chwilę nie pytamy
     private var lastReport: Date? = nil              // kiedy ostatnio zgłoszono listę konektorów do rejestru połączeń
@@ -82,10 +111,38 @@ final class Bridge: ObservableObject {
     // sygnał zmiany: gdy mostek czeka, przerwij czekanie i zapytaj od razu (ślad biegu i fakty nie zmieniają listy pracy)
     private func signal(_ table: String) {
         if table == "bridge_runs" || table == "facts" { return }
-        if state == .idle && !isRunningNow { sleeper?.cancel() }
+        if state == .idle && slots.isEmpty { sleeper?.cancel(); return }
+        // paczka 75: przy trwających biegach każdy ich zapis daje sygnał; pytamy wtedy najwyżej co 30 s i tylko przy wolnym miejscu
+        // (koniec biegu budzi pętlę sam), żeby biegi naraz nie mnożyły pełnych przeliczeń listy pracy na Vercelu
+        guard state == .running && slots.count < par else { return }
+        let left = 30 - Date().timeIntervalSince(lastPoll ?? .distantPast)
+        if left <= 0 { sleeper?.cancel(); return }
+        guard lateWake == nil else { return }
+        lateWake = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+            self?.lateWake = nil
+            self?.sleeper?.cancel()
+        }
     }
+    private var lateWake: Task<Void, Never>? = nil
 
-    var running: Bool { loopTask != nil }
+    var active: Bool { loopTask != nil }
+    // ile biegów naraz: z Ustawień (1–10)
+    var par: Int { min(Config.parallelMax, max(1, store.cfg.parallel)) }
+
+    // po każdej zmianie listy biegów: stan, etykieta, powiadomienie
+    private func slotsChanged() {
+        let was = running
+        running = slots.count
+        isRunningNow = !slots.isEmpty
+        if slots.count == 1 { runLabel = slots[0].label; detail = slots[0].detail }
+        else if slots.count > 1 { runLabel = "\(slots.count) biegi naraz: " + slots.map { $0.label }.joined(separator: " · "); detail = "" }
+        else { runLabel = "" }
+        if slots.isEmpty { if state == .running { state = .idle } } else if state == .idle { state = .running }
+        if was == 0 && !slots.isEmpty { Notifier.shared.runStarted(label: runLabel) }
+        if slots.isEmpty && was > 0 { Notifier.shared.runEnded() }
+    }
+    private func slot(_ id: String) -> RunSlot? { slots.first { $0.id == id } }
 
     var statusLine: String {
         switch state {
@@ -93,7 +150,9 @@ final class Bridge: ObservableObject {
         case .idle:
             if pending > 0 { return "czuwa, czeka \(pending)" + (busyBy.map { " (pracuje \($0))" } ?? "") }
             return "czuwa, nic nie czeka"
-        case .running: return (runLabel.isEmpty ? "Claude pracuje" : runLabel) + (detail.isEmpty ? "" : " · \(detail)")
+        case .running:
+            if slots.count > 1 { return "pracuje naraz nad \(slots.count) rzeczami (najwyżej \(par))" }
+            return (runLabel.isEmpty ? "Claude pracuje" : runLabel) + (detail.isEmpty ? "" : " · \(detail)")
         case .limit: return (detail.hasPrefix("limit modeli") ? detail : "limit Claude") + (until.map { ", wracam \(ClaudeCLI.hhmm($0))" } ?? "")
         case .auth: return "Claude Code wylogowany: w Terminalu wpisz claude, potem /login"
         case .error: return "błąd: \(detail)"
@@ -118,9 +177,7 @@ final class Bridge: ObservableObject {
         loopTask = nil
         sleeper?.cancel()
         live.stop()
-        current?.kill("mostek zatrzymany", wait: true)
-        current = nil
-        gitSend?.cancel()
+        for s in slots { s.bridgeOff = true; s.kill("mostek zatrzymany", wait: true) }
         if state != .off { Log.write("mostek stop") }
         state = .off
         detail = ""
@@ -134,25 +191,30 @@ final class Bridge: ObservableObject {
     // zamknięcie aplikacji: pętla nie dożyje końca biegu, więc koniec zgłaszamy tu, czekając najwyżej 3 s.
     // Bez tego bieg wisiał w Task Hub do wygaśnięcia (15 min), krok pokazywał „Claude pracuje”, a mostek nie brał nowej pracy
     func shutdown() {
-        let id = isRunningNow ? runId : nil
+        let ids = slots.map { $0.id }
         stop()
-        guard let id, let url = URL(string: store.baseURL + "/api/bridge/run/\(id)") else { return }
-        var r = URLRequest(url: url)
-        r.httpMethod = "PATCH"
-        r.timeoutInterval = 3
-        r.setValue("Bearer \(store.cfg.token.trimmingCharacters(in: .whitespaces))", forHTTPHeaderField: "Authorization")
-        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.setValue(ClaudeCLI.userAgent, forHTTPHeaderField: "User-Agent")
-        r.httpBody = try? JSONSerialization.data(withJSONObject: ["outcome": Outcome.stopped.rawValue, "note": "aplikacja Task Hub zamknięta w trakcie biegu"])
-        let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: r) { _, _, _ in done.signal() }.resume()
-        let ok = done.wait(timeout: .now() + 3) == .success
-        Log.write("bieg \(id.prefix(8)): " + (ok ? "zgłoszony jako przerwany (zamknięcie aplikacji)" : "nie zdążyłem zgłosić przerwania, Task Hub zamknie go sam po 15 min"))
+        // paczka 75: każdy trwający bieg zgłaszamy jako przerwany, razem najwyżej 3 s
+        let group = DispatchGroup()
+        for id in ids {
+            guard let url = URL(string: store.baseURL + "/api/bridge/run/\(id)") else { continue }
+            var r = URLRequest(url: url)
+            r.httpMethod = "PATCH"
+            r.timeoutInterval = 3
+            r.setValue("Bearer \(store.cfg.token.trimmingCharacters(in: .whitespaces))", forHTTPHeaderField: "Authorization")
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            r.setValue(ClaudeCLI.userAgent, forHTTPHeaderField: "User-Agent")
+            r.httpBody = try? JSONSerialization.data(withJSONObject: ["outcome": Outcome.stopped.rawValue, "note": "aplikacja Task Hub zamknięta w trakcie biegu"])
+            group.enter()
+            URLSession.shared.dataTask(with: r) { _, _, _ in group.leave() }.resume()
+        }
+        guard !ids.isEmpty else { return }
+        let ok = group.wait(timeout: .now() + 3) == .success
+        Log.write("biegi \(ids.map { String($0.prefix(8)) }.joined(separator: ", ")): " + (ok ? "zgłoszone jako przerwane (zamknięcie aplikacji)" : "nie zdążyłem zgłosić przerwania, Task Hub zamknie je sam po 15 min"))
     }
 
     // „Sprawdź teraz”: przerwij czekanie, zapomnij o odłożonym terminie (także po „Zatrzymaj”)
     func poke() {
-        guard running else { return }
+        guard active else { return }
         if state == .limit || state == .auth || state == .error || state == .offline || state == .stopped { state = .idle }
         claudeCheckAt = nil   // „Sprawdź teraz” od razu sprawdza też, czy Claude Code jest zalogowany
         until = nil
@@ -160,17 +222,17 @@ final class Bridge: ObservableObject {
         stuckKey = nil     // „Sprawdź teraz” puszcza też pracę, która ostatnio stała w miejscu
         lastReport = nil   // „Sprawdź teraz” odświeża też rejestr połączeń
         codexAt = nil      // i stan Codex
+        avoid = [:]        // i pozycje odłożone po biegu, który ich nie ruszył
         sleeper?.cancel()
     }
 
     // „Zatrzymaj” z powiadomienia albo z menu: przerwij bieg, zgłoś „stopped” i nie bierz nowych biegów przez 10 minut
+    // paczka 75: zatrzymuje wszystkie biegi tego Maca (jeden bieg zatrzymasz w Task Hub, przy nim na liście „Pracuje teraz”)
     func cancelRun() {
         guard isRunningNow else { return }
-        userStopped = true
-        current?.kill("zatrzymany przez Ciebie")
-        gitSend?.cancel()
-        detail = "zatrzymuję bieg…"
-        Log.write("bieg: zatrzymany przez Ciebie")
+        for s in slots { s.userStopped = true; s.kill("zatrzymany przez Ciebie") }
+        detail = slots.count > 1 ? "zatrzymuję \(slots.count) biegi…" : "zatrzymuję bieg…"
+        Log.write("bieg: zatrzymany przez Ciebie" + (slots.count > 1 ? " (wszystkie: \(slots.count))" : ""))
     }
 
     // Rejestr połączeń w Task Hub: po starcie i co kilka godzin wysyła listę serwerów MCP, które widzi Claude Code na tym Macu
@@ -205,6 +267,7 @@ final class Bridge: ObservableObject {
 
     // ---------- pętla ----------
     private func nap(_ seconds: Double) async {
+        if wakeAsked { wakeAsked = false; return }
         let t = Task<Void, Never> {
             do { try await Task.sleep(nanoseconds: UInt64(max(1, seconds) * 1_000_000_000)) } catch {}
         }
@@ -219,7 +282,7 @@ final class Bridge: ObservableObject {
             var wait = 15.0
             do {
                 // paczka 73: po wylogowaniu Claude Code stan „wylogowany” zostaje w Task Hub (zamiast „weźmie w ciągu minuty”), aż Claude znów zadziała
-                if let u = until, Date() >= u { until = nil; if !claudeOut { state = .idle; detail = "Próbuję ponownie." } }
+                if let u = until, Date() >= u { until = nil; if !claudeOut { state = slots.isEmpty ? .idle : .running; detail = "Próbuję ponownie." } }
                 // wylogowany: co 5 minut krótkie sprawdzenie, bo praca może iść do GPT i bieg Claude'a długo nie przyjdzie
                 if claudeOut, (claudeCheckAt.map { Date().timeIntervalSince($0) >= 5 * 60 } ?? true), let bin = ClaudeCLI.find(store.cfg.claude) {
                     claudeCheckAt = Date()
@@ -246,35 +309,14 @@ final class Bridge: ObservableObject {
                 if live.joined && !liveBroken && w.liveSafeMs > 0 { wait = max(wait, Double(w.liveSafeMs) / 1000) }
                 prevStamp = w.stamp; prevPoll = now; prevJoined = live.joined
                 lastErr = ""
-                if state == .offline { state = .idle }
+                if state == .offline { state = slots.isEmpty ? .idle : .running }
                 await reportConnections()
                 // „Uruchom w chmurze”: Piotr kliknął krok w Task Hub, a zrobi go wątek projektu Claude w chmurze; Mac tylko go odpala (bez pracy tutaj)
                 if w.cloud > 0 && !w.cloudTrigger.isEmpty && (cloudNext.map { Date() >= $0 } ?? true) && !Task.isCancelled { await ringCloud(w.cloudTrigger) }
-                // po udanym biegu pracy lista pracy bez zmian (np. krok oddany przez leave_step): kolejny bieg zrobiłby to samo,
-                // więc praca czeka do zmiany listy, „Sprawdź teraz” albo 20 minut
-                if let k = lastWorkKey {
-                    lastWorkKey = nil
-                    if !k.isEmpty && k == w.key { stuckKey = k; stuckUntil = Date().addingTimeInterval(stuckHold) }
-                }
-                if let k = stuckKey, k != w.key || Date() >= (stuckUntil ?? Date()) { stuckKey = nil }
-                if w.runBridge == nil && until == nil && (w.sends > 0 || w.work > 0) {
-                    // najpierw wysyłki (krótkie, ktoś na nie czeka), potem praca
-                    var o = Outcome.nothing
-                    if w.sends > 0 && (noSendsUntil.map { Date() >= $0 } ?? true) {
-                        o = await runOnce(.send)
-                        if o == .nothing { noSendsUntil = Date().addingTimeInterval(60) }
-                    }
-                    if o == .nothing && w.work > 0 && until == nil && !Task.isCancelled {
-                        if stuckKey == nil {
-                            o = await runOnce(.work)
-                            if o == .done { lastWorkKey = w.key }
-                        } else if state == .idle {
-                            detail = "ostatni bieg nie ruszył czekającej pracy; ponowię po zmianie w zadaniach albo o \(ClaudeCLI.hhmm(stuckUntil ?? Date()))"
-                        }
-                    }
-                    if o == .done && !Task.isCancelled { continue }   // od razu sprawdź, czy coś jeszcze czeka
-                } else if state == .idle {
-                    detail = ""
+                if w.parallel {
+                    await claimMany(w)
+                } else {
+                    await legacyOnce(w)
                 }
             } catch let e as BridgeError {
                 let msg = e.errorDescription ?? "błąd"
@@ -298,6 +340,65 @@ final class Bridge: ObservableObject {
             await nap(wait)
         }
     }
+
+    // paczka 75: biegi naraz. Najpierw jedna wysyłka (gdy żadna nie trwa), potem tyle biegów pracy, ile jest wolnych miejsc
+    // i wolnych pozycji; pozycję wybiera Task Hub (pierwszą w kolejności, która nie koliduje z trwającymi biegami)
+    private func claimMany(_ w: BridgeWork) async {
+        let now = Date()
+        // pozycja, która po udanym biegu wygląda tak samo: bieg niczego nie ruszył, więc nie bierzemy jej od razu (do zmiany, „Sprawdź teraz” albo 20 minut)
+        for (k, sig) in doneSig {
+            if let it = w.items.first(where: { $0.key == k }), it.sig == sig { avoid[k] = (sig, now.addingTimeInterval(stuckHold)) }
+        }
+        doneSig = [:]
+        avoid = avoid.filter { k, v in v.until > now && w.items.contains { $0.key == k && $0.sig == v.sig } }
+        guard until == nil, !Task.isCancelled else { return }
+        var room = par - slots.count
+        if room > 0 && w.sends > 0 && w.sendsFree > 0 && !slots.contains(where: { $0.kind == .send }) && (noSendsUntil.map { now >= $0 } ?? true) {
+            let o = await claim(.send)
+            if o == .nothing { noSendsUntil = Date().addingTimeInterval(60) }
+            if o == .done { room -= 1 }
+        }
+        var free = w.items.filter { $0.free && avoid[$0.key] == nil }.count
+        while room > 0 && free > 0 && until == nil && !Task.isCancelled {
+            let o = await claim(.work)
+            guard o == .done else { break }
+            room -= 1; free -= 1
+        }
+        if slots.isEmpty && state == .idle {
+            detail = !avoid.isEmpty && w.items.allSatisfy({ !$0.free || avoid[$0.key] != nil }) && w.work > 0
+                ? "ostatni bieg nie ruszył czekającej pracy; ponowię po zmianie w zadaniach albo o \(ClaudeCLI.hhmm(avoid.values.map { $0.until }.min() ?? now))" : ""
+        }
+    }
+
+    // stary serwer (bez biegów naraz): jeden bieg na całą kolejkę, jak do 0.1.28
+    private func legacyOnce(_ w: BridgeWork) async {
+        // po udanym biegu pracy lista pracy bez zmian (np. krok oddany przez leave_step): kolejny bieg zrobiłby to samo,
+        // więc praca czeka do zmiany listy, „Sprawdź teraz” albo 20 minut
+        if let k = lastWorkKey {
+            lastWorkKey = nil
+            if !k.isEmpty && k == w.key { stuckKey = k; stuckUntil = Date().addingTimeInterval(stuckHold) }
+        }
+        if let k = stuckKey, k != w.key || Date() >= (stuckUntil ?? Date()) { stuckKey = nil }
+        guard slots.isEmpty else { return }
+        if w.runBridge == nil && until == nil && (w.sends > 0 || w.work > 0) {
+            var o = Outcome.nothing
+            if w.sends > 0 && (noSendsUntil.map { Date() >= $0 } ?? true) {
+                o = await claim(.send)
+                if o == .nothing { noSendsUntil = Date().addingTimeInterval(60) }
+            }
+            if o == .nothing && w.work > 0 && until == nil && !Task.isCancelled {
+                if stuckKey == nil {
+                    o = await claim(.work)
+                    if o == .done { pendingKey = w.key }
+                } else if state == .idle {
+                    detail = "ostatni bieg nie ruszył czekającej pracy; ponowię po zmianie w zadaniach albo o \(ClaudeCLI.hhmm(stuckUntil ?? Date()))"
+                }
+            }
+        } else if state == .idle {
+            detail = ""
+        }
+    }
+    private var pendingKey: String? = nil   // odcisk listy pracy biegu starego serwera: po udanym końcu staje się lastWorkKey
 
     // ---------- HTTP ----------
     private func request(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> (Int, [String: Any]) {
@@ -335,6 +436,7 @@ final class Bridge: ObservableObject {
         // stan Codex (paczka 40): od niego Task Hub zależy, czy przełącznik GPT kieruje pracę do Codex
         if let c = codexState { items.append(URLQueryItem(name: "codex", value: c.rawValue)) }
         if let u = until { items.append(URLQueryItem(name: "until", value: ISO8601DateFormatter().string(from: u))) }
+        items.append(URLQueryItem(name: "par", value: String(par)))   // paczka 75: ile biegów naraz
         var c = URLComponents()
         c.queryItems = items
         let (code, j) = try await request("GET", "/api/bridge/work?" + (c.percentEncodedQuery ?? ""))
@@ -346,10 +448,17 @@ final class Bridge: ObservableObject {
         let work = (j["work"] as? Int) ?? max(0, pending - sends)   // serwer bez v2: wszystko to praca
         let cloud = j["cloud"] as? [String: Any]
         let lv = j["live"] as? [String: Any]
-        return BridgeWork(pending: pending, sends: sends, work: work, pollMs: (j["pollMs"] as? Int) ?? 0, runBridge: who, key: (j["key"] as? String) ?? "",
+        let sl = j["slots"] as? [String: Any]
+        let its = ((sl?["items"] as? [Any]) ?? []).compactMap { $0 as? [String: Any] }.compactMap { d -> WorkItem? in
+            guard let k = d["key"] as? String else { return nil }
+            return WorkItem(key: k, sig: (d["sig"] as? String) ?? "", free: (d["free"] as? Bool) ?? false)
+        }
+        var bw = BridgeWork(pending: pending, sends: sends, work: work, pollMs: (j["pollMs"] as? Int) ?? 0, runBridge: who, key: (j["key"] as? String) ?? "",
                           cloud: (cloud?["count"] as? Int) ?? 0, cloudTrigger: (cloud?["trigger"] as? String) ?? "",
                           liveSocket: (lv?["socket"] as? String) ?? "", liveTopic: (lv?["topic"] as? String) ?? "", liveSafeMs: (lv?["safeMs"] as? Int) ?? 0,
                           stamp: (j["stamp"] as? String) ?? "")
+        if sl != nil { bw.parallel = true; bw.items = its; bw.sendsFree = (sl?["sendsFree"] as? Int) ?? 0 }
+        return bw
     }
 
     private func touch(_ id: String, note: String?, model: String? = nil) async {
@@ -358,12 +467,11 @@ final class Bridge: ObservableObject {
         if let m = model { body["model"] = String(m.prefix(64)) }
         guard let r = try? await request("PATCH", "/api/bridge/run/\(id)", body: body) else { return }
         // cancel: Piotr zatrzymał ten bieg w Task Hub („Zatrzymaj” w dymku pracy) albo wycofał zgodę na szkic tej wysyłki („Zatrzymaj” na karcie), więc bieg kończy się od razu
-        if (r.1["cancel"] as? Bool) == true, isRunningNow, runId == id, !serverStopped, !userStopped {
-            serverStopped = true
-            current?.kill("zatrzymany w Task Hub")
-            gitSend?.cancel()
-            detail = "zatrzymuję bieg (zatrzymany w Task Hub)…"
-            Log.write("bieg: zatrzymany w Task Hub")
+        if (r.1["cancel"] as? Bool) == true, let s = slot(id), !s.serverStopped, !s.userStopped {
+            s.serverStopped = true
+            s.kill("zatrzymany w Task Hub")
+            s.detail = "zatrzymuję bieg (zatrzymany w Task Hub)…"
+            Log.write("bieg \(id.prefix(8)): zatrzymany w Task Hub")
         }
     }
 
@@ -500,7 +608,9 @@ final class Bridge: ObservableObject {
     }
 
     // ---------- jeden bieg ----------
-    private func runOnce(_ kind: Kind) async -> Outcome {
+    // claim: bierze bieg z Task Hub (próba Claude Code, POST /api/bridge/run) i uruchamia go w tle; .done = bieg ruszył.
+    // Wynik biegu zgłasza execute, gdy bieg się skończy (paczka 75: obok mogą trwać inne biegi)
+    private func claim(_ kind: Kind) async -> Outcome {
         guard let bin = ClaudeCLI.find(store.cfg.claude) else {
             return hold(.error, "nie znaleziono Claude Code na tym Macu. Zainstaluj go i zaloguj się (w Terminalu: claude, potem /login) albo wskaż ścieżkę w Ustawieniach.", 10 * 60)
         }
@@ -514,7 +624,9 @@ final class Bridge: ObservableObject {
         if Task.isCancelled { return .error }
 
         let res: (Int, [String: Any])
-        do { res = try await request("POST", "/api/bridge/run", body: ["bridge": store.cfg.name, "v": 2, "kind": kind.rawValue, "caps": ["send-result"]]) } catch {
+        var body: [String: Any] = ["bridge": store.cfg.name, "v": 2, "kind": kind.rawValue, "caps": ["send-result"], "par": par]
+        if !avoid.isEmpty { body["avoid"] = Array(avoid.keys) }
+        do { res = try await request("POST", "/api/bridge/run", body: body) } catch {
             state = .offline
             detail = error.localizedDescription
             return .error
@@ -549,25 +661,30 @@ final class Bridge: ObservableObject {
         }
         let maxMin = (j["maxMinutes"] as? Int) ?? (kind == .send ? 10 : 45)
         let viaCodex = kind == .work && (j["runner"] as? String) == "codex"
-        let title = ((j["step"] as? [String: Any])?["title"] as? String) ?? ""
+        let it = j["item"] as? [String: Any]   // paczka 75: pozycja kolejki tego biegu
+        let title = ((j["step"] as? [String: Any])?["title"] as? String) ?? (it?["taskTitle"] as? String) ?? ""
         let app = ((j["target"] as? [String: Any])?["app"] as? String) ?? ""
         let git = kind == .send ? (j["git"] as? [String: Any]) : nil
         let label: String
         let modelText = (j["modelLabel"] as? String) ?? ""   // „Opus · wysoki” albo „limit Fable do 01:00, pracuję na Opusie”
-        if kind == .work { label = (viaCodex ? "GPT" : "Claude") + " pracuje nad zadaniami" + (modelText.isEmpty ? "" : " (\(modelText))") }
+        if kind == .work, it != nil { label = (viaCodex ? "GPT" : "Claude") + ": " + (title.isEmpty ? "praca" : title) + (modelText.isEmpty ? "" : " (\(modelText))") }
+        else if kind == .work { label = (viaCodex ? "GPT" : "Claude") + " pracuje nad zadaniami" + (modelText.isEmpty ? "" : " (\(modelText))") }
         else if let g = git { label = (g["publish"] is String ? "Publikacja prototypu: " : "Commit: ") + (title.isEmpty ? "zatwierdzony szkic" : title) }
         else { label = "Wysyłka" + (app.isEmpty ? "" : " do \(app)") + (title.isEmpty ? "" : ": \(title)") }
 
+        let sl = RunSlot(id: id, kind: kind, item: it?["key"] as? String, sig: it?["sig"] as? String, label: label)
+        sl.detail = "start"
+        slots.append(sl)
         state = .running
-        detail = "start"
-        userStopped = false
-        serverStopped = false
-        runId = id
-        isRunningNow = true
-        runLabel = label
-        Notifier.shared.runStarted(label: label)
-        Log.write("▶ bieg \(id.prefix(8)) (\(kind.rawValue)): \(label)")
+        slotsChanged()
+        Log.write("▶ bieg \(id.prefix(8)) (\(kind.rawValue)\(slots.count > 1 ? ", razem \(slots.count)" : "")): \(label)")
+        sl.task = Task { [weak self] in await self?.execute(sl, j: j, kind: kind, pr: pr, bin: bin, maxMin: maxMin, viaCodex: viaCodex, git: git) }
+        return .done
+    }
 
+    // bieg w tle: praca albo wysyłka, potem zgłoszenie wyniku do Task Hub i zwolnienie miejsca
+    private func execute(_ sl: RunSlot, j: [String: Any], kind: Kind, pr: Probe, bin: String, maxMin: Int, viaCodex: Bool, git: [String: Any]?) async {
+        let id = sl.id
         let keep = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
@@ -581,14 +698,13 @@ final class Bridge: ObservableObject {
         var touched: Bool? = nil         // paczka 47: czy bieg wysyłki wywołał narzędzie zapisu w aplikacji docelowej (false = nic nie poszło)
         var limitUntil: Date? = nil
         let served = viaCodex || !((j["model"] as? String) ?? "").isEmpty   // model dobrał Task Hub (poziom kroku); bieg Codex zawsze od Task Hub
-        planFailed = false
         if let g = git {
             if let job = GitJob(g) {
                 let gs = GitSend()
-                gitSend = gs
-                if userStopped || serverStopped { gs.cancel() }
+                sl.gitSend = gs
+                if sl.userStopped || sl.serverStopped { gs.cancel() }
                 let r = await gs.run(job, folders: Policy.codeFolders(store.cfg.codeFolders))
-                gitSend = nil
+                sl.gitSend = nil
                 result = ProcessResult(ok: r.ok, text: r.text)
                 if r.ok {
                     var s: [String: Any] = ["summary": r.text]
@@ -599,9 +715,9 @@ final class Bridge: ObservableObject {
                 result = ProcessResult(ok: false, text: "Task Hub podał niepełne dane commita (repo, gałąź, opis, pliki).")
             }
         } else if viaCodex {
-            result = await runCodex(id: id, j: j, maxMin: maxMin)
+            result = await runCodex(sl, j: j, maxMin: maxMin)
         } else {
-            result = await runClaude(kind, id: id, j: j, probe: pr, bin: bin, maxMin: maxMin)
+            result = await runClaude(sl, j: j, probe: pr, bin: bin, maxMin: maxMin)
             if kind == .send {
                 let servers = ((j["servers"] as? [Any]) ?? []).compactMap { $0 as? String }
                 touched = Policy.touchedTarget(result.tools, servers: servers)
@@ -622,7 +738,8 @@ final class Bridge: ObservableObject {
 
         var outcome = Outcome.done
         var note = String(result.text.prefix(600))
-        if Task.isCancelled {
+        let userStopped = sl.userStopped, serverStopped = sl.serverStopped
+        if sl.bridgeOff || Task.isCancelled {
             // mostek wyłączony albo przestawiony w trakcie: stanem zajmuje się stop()/start()
             outcome = .stopped
             note = "mostek wyłączony na tym Macu w trakcie biegu"
@@ -635,8 +752,7 @@ final class Bridge: ObservableObject {
         } else if serverStopped {
             // zatrzymany w Task Hub: tylko ten bieg; przerwę w pracy (po „Zatrzymaj” w dymku) liczy serwer, więc /api/bridge/work zgłasza brak pracy
             outcome = .stopped
-            state = .idle
-            detail = ""
+            if state == .running || state == .idle { state = .idle }
             note = "zatrzymany w Task Hub"
         } else if result.ok {
             if !viaCodex { claudeOut = false }
@@ -644,7 +760,7 @@ final class Bridge: ObservableObject {
             until = nil
             runs += 1
             detail = ""
-        } else if planFailed || result.text.hasPrefix(Bridge.rejected) {
+        } else if sl.planFailed || result.text.hasPrefix(Bridge.rejected) {
             // zasady się nie zbudowały albo Claude Code je zignorował: nie próbujemy co minutę, przed kolejnym biegiem nowa próba
             outcome = .error
             state = .error
@@ -701,26 +817,34 @@ final class Bridge: ObservableObject {
         if let t = touched, outcome == .done || outcome == .error { body["touched"] = t }
         if outcome == .limit, let u = limitUntil { body["until"] = ISO8601DateFormatter().string(from: u) }
         await finishRun(id, body)
-        isRunningNow = false
-        runLabel = ""
-        userStopped = false
-        serverStopped = false
-        runId = nil
-        Notifier.shared.runEnded()
+        if outcome == .done && kind == .work {
+            if let k = sl.item { doneSig[k] = sl.sig ?? "" } else { lastWorkKey = pendingKey }
+        }
+        slots.removeAll { $0 === sl }
+        slotsChanged()
         Log.write("\(outcome == .done ? "✓" : "✗") bieg \(id.prefix(8)) (\(kind.rawValue), \(outcome.rawValue)): \(note.prefix(200))")
-        return outcome
+        // miejsce się zwolniło: od razu sprawdź, czy coś czeka (gdy mostek jeszcze pracuje)
+        if !sl.bridgeOff { wakeAsked = true; sleeper?.cancel() }
+    }
+
+    // postęp biegu: notatka przy biegu, w dzienniku z krótkim id, gdy biegów jest kilka
+    private func stepNote(_ sl: RunSlot, _ step: String) {
+        sl.detail = step
+        if slots.count <= 1 { detail = step }
+        Log.write("  · \(slots.count > 1 ? "[\(sl.id.prefix(4))] " : "")\(step)")
     }
 
     // bieg Codex (przełącznik GPT): ten sam prompt z Task Hub, token biegu w zmiennej środowiska, tylko konektor Task Hub
     private var codexMissing = false
     private var codexBlockedUntil: Date? = nil
-    private func runCodex(id: String, j: [String: Any], maxMin: Int) async -> ProcessResult {
+    private func runCodex(_ sl: RunSlot, j: [String: Any], maxMin: Int) async -> ProcessResult {
+        let id = sl.id
         guard let bin = CodexCLI.find(store.cfg.codex) else {
             codexMissing = true
             return ProcessResult(ok: false, text: "nie znaleziono Codex CLI")
         }
         guard let prompt = j["prompt"] as? String, !prompt.isEmpty, let mcp = j["mcp"] as? String else {
-            planFailed = true
+            sl.planFailed = true
             return ProcessResult(ok: false, text: "Task Hub nie podał promptu albo adresu konektora.")
         }
         let plan: CodexCLI.Plan
@@ -728,21 +852,20 @@ final class Bridge: ObservableObject {
             plan = try CodexCLI.work(prompt: prompt, mcp: mcp, token: (j["token"] as? String) ?? "", model: ((j["model"] as? String) ?? "").trimmingCharacters(in: .whitespaces),
                                      effort: (j["effort"] as? String) ?? "", disabled: ((j["disabledTools"] as? [Any]) ?? []).compactMap { $0 as? String })
         } catch {
-            planFailed = true
+            sl.planFailed = true
             return ProcessResult(ok: false, text: error.localizedDescription)
         }
-        if userStopped || serverStopped || Task.isCancelled { return ProcessResult(ok: false, text: "zatrzymany przez Ciebie") }
+        if sl.userStopped || sl.serverStopped || sl.bridgeOff { return ProcessResult(ok: false, text: "zatrzymany przez Ciebie") }
         let bridge = self
         let runner = ProcessRunner(bin: bin, args: plan.args, cwd: Store.workDir.path, env: plan.env, maxSeconds: Double(maxMin * 60), codex: true)
-        current = runner
+        sl.runner = runner
         let result = await runner.run { step in
             Task { @MainActor in
-                bridge.detail = step
-                Log.write("  · \(step)")
+                bridge.stepNote(sl, step)
                 await bridge.touch(id, note: step)
             }
         }
-        current = nil
+        sl.runner = nil
         return result
     }
 
@@ -752,9 +875,10 @@ final class Bridge: ObservableObject {
     }
 
     // bieg Claude Code z zasadami z Policy; pliki biegu (token biegu, ustawienia) znikają zaraz po biegu
-    private func runClaude(_ kind: Kind, id: String, j: [String: Any], probe pr: Probe, bin: String, maxMin: Int) async -> ProcessResult {
+    private func runClaude(_ sl: RunSlot, j: [String: Any], probe pr: Probe, bin: String, maxMin: Int) async -> ProcessResult {
+        let id = sl.id, kind = sl.kind
         guard let prompt = j["prompt"] as? String, !prompt.isEmpty, let mcp = j["mcp"] as? String else {
-            planFailed = true
+            sl.planFailed = true
             return ProcessResult(ok: false, text: "Task Hub nie podał promptu albo adresu konektora.")
         }
         let token = (j["token"] as? String) ?? ""   // token biegu; tokenu mostka nigdy nie dajemy Claude
@@ -783,11 +907,11 @@ final class Bridge: ObservableObject {
                                        hub: (j["result"] as? String) != "line")
             }
         } catch {
-            planFailed = true
+            sl.planFailed = true
             return ProcessResult(ok: false, text: error.localizedDescription)
         }
         defer { Policy.remove(plan.files) }
-        if userStopped || serverStopped || Task.isCancelled { return ProcessResult(ok: false, text: "zatrzymany przez Ciebie") }
+        if sl.userStopped || sl.serverStopped || sl.bridgeOff { return ProcessResult(ok: false, text: "zatrzymany przez Ciebie") }
         let p = plan
         let bridge = self
         let runner = ProcessRunner(bin: bin, args: p.args, cwd: Store.workDir.path, env: p.env, maxSeconds: Double(maxMin * 60),
@@ -805,15 +929,14 @@ final class Bridge: ObservableObject {
             }
             return Policy.check(info, p)
         })
-        current = runner
+        sl.runner = runner
         let result = await runner.run { step in
             Task { @MainActor in
-                bridge.detail = step
-                Log.write("  · \(step)")
+                bridge.stepNote(sl, step)
                 await bridge.touch(id, note: step)
             }
         }
-        current = nil
+        sl.runner = nil
         if let i = result.initInfo {
             Log.write("  zasady: tryb \(i.permissionMode ?? "?"), narzędzia \(i.tools.count), konektory \(i.servers.count)\(use.restricted ? ", tryb ograniczony" : "")")
         }

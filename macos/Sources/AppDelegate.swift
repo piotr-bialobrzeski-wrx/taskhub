@@ -261,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(sub)
         }
         if bridge.isRunningNow {
-            let stop = item("Zatrzymaj bieg", #selector(stopRun), "")
+            let stop = item(bridge.running > 1 ? "Zatrzymaj wszystkie biegi (\(bridge.running))" : "Zatrzymaj bieg", #selector(stopRun), "")
             if !bridge.runLabel.isEmpty { stop.toolTip = bridge.runLabel }
             menu.addItem(stop)
         }
@@ -275,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggle.isEnabled = store.configured
         menu.addItem(toggle)
         let now = item("Sprawdź teraz", #selector(pokeBridge), "")
-        now.isEnabled = bridge.running
+        now.isEnabled = bridge.active
         menu.addItem(now)
         menu.addItem(.separator())
         if let v = updater.ready {

@@ -5,6 +5,7 @@ import { aiFor } from "./services";
 import { runChat } from "./agent/chat";
 import { bridgeHold, busyWith, commandWho, newTaskText, noStepsWho, type Worker } from "./auto";
 import { liveActivity } from "./live";
+import { runFor } from "./parallel";
 import { BRIDGE_ALIVE_MS } from "./bridge";
 
 export const MAX_UPLOAD = 4 * 1024 * 1024;   // limit treści żądania na Vercelu
@@ -46,12 +47,12 @@ export async function intake(ownerId: string, m: { typed: string; files: File[];
     // (rozróżnienie w zasadzie z bazy). Pliki potrzebują zadania, więc wiadomość z plikami dalej zakłada je od razu
     if (!toTask) {
       const st = await repo.bridgeStatus(ownerId, BRIDGE_ALIVE_MS);
-      return { goTo: null, note: commandWho({ alive: st.alive, name: st.name, run: liveActivity(st.run), hold: bridgeHold(st.meta, st.pause) }) };
+      return { goTo: null, note: commandWho({ alive: st.alive, name: st.name, run: liveActivity(runFor(st, null)), hold: bridgeHold(st.meta, st.pause) }) };
     }
     // nowe zadanie z kanwy: kto je rozpisze i kiedy (mostek teraz / po bieżącej pracy / w ciągu minuty, albo automat o pełnej godzinie)
     const t = await repo.createTask(ownerId, { title: text.slice(0, 120), source: typed }); await attachFiles(t.id, files);
     const [st, tasks] = await Promise.all([repo.bridgeStatus(ownerId, BRIDGE_ALIVE_MS), repo.listTasks(ownerId)]);
-    const w: Worker = { alive: st.alive, name: st.name, run: liveActivity(st.run), hold: bridgeHold(st.meta, st.pause) };
+    const w: Worker = { alive: st.alive, name: st.name, run: liveActivity(runFor(st, t.id)), hold: bridgeHold(st.meta, st.pause) };
     const note = newTaskText(t.title, noStepsWho(w, t.id, busyWith(w.run, tasks)));
     await repo.addChat(ownerId, null, "agent", note);
     return { goTo: t.id, note };

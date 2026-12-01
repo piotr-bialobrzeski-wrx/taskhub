@@ -163,6 +163,7 @@ function buildHandler(auth: repo.TokenAuth) {
     return sec;
   };
   // ---------- ślad biegu (paczka 7, punkt 3): krok „teraz”, kroki, których bieg dotknął, kropka na zmienionym kroku ----------
+  const STEP_WRITE = new Set(["start_step", "set_blocks", "update_step", "add_facts", "add_snapshot", "complete_step", "skip_step", "leave_step", "reopen_step"]);
   const NOW_STEP = new Set(["start_step", "set_blocks", "update_step", "add_facts", "add_snapshot"]);
   const NOW_END = new Set(["complete_step", "skip_step", "leave_step"]);
   const NOW_TASK = new Set(["get_task", "add_steps", "update_task", "reply_chat", "ask_question"]);
@@ -193,6 +194,11 @@ function buildHandler(auth: repo.TokenAuth) {
     } else {
       // ślad biegu po każdym wywołaniu; błąd śladu nigdy nie psuje narzędzia
       server.registerTool = ((name: string, config: unknown, cb: (args: Record<string, unknown>, extra: unknown) => unknown) => reg(name, config, async (args, extra) => {
+        // paczka 75: bieg jednej pozycji nie zmienia kroku, nad którym pracuje teraz inny bieg (dwa biegi nigdy w tym samym kroku)
+        if (scope?.kind === "work" && STEP_WRITE.has(name) && typeof args?.stepId === "string") {
+          const other = await repo.stepBusyElsewhere(ownerId, scope.runId, args.stepId).catch(() => false);
+          if (other) return { content: [{ type: "text" as const, text: "Nad tym krokiem pracuje teraz inny bieg Claude. Nie zmieniaj go; zrób tylko swoją pozycję z list_work." }], isError: true };
+        }
         const out = await cb(args, extra);
         await live(name, args ?? {}).catch(() => undefined);
         return out;
@@ -693,8 +699,9 @@ function buildHandler(auth: repo.TokenAuth) {
         look = st.alive;
       }
       // bieg pracy z doborem modelu widzi tylko swoją grupę pracy (model i wysiłek)
-      const focus = scope?.kind === "work" && scope.runId ? (await repo.getBridgeRun(ownerId, scope.runId))?.focus ?? null : null;
-      return text((await workSummary(ownerId, { audience, stepId: scope?.stepId ?? undefined, peek: audience === "send" || look, focus })).text);
+      // paczka 75: bieg jednej pozycji kolejki (aplikacja 0.1.29+) widzi tylko ją
+      const run = scope?.kind === "work" && scope.runId ? await repo.getBridgeRun(ownerId, scope.runId) : null;
+      return text((await workSummary(ownerId, { audience, stepId: scope?.stepId ?? undefined, peek: audience === "send" || look, focus: run?.focus ?? null, item: run?.item ?? null })).text);
     });
 
     // „Uruchom w chmurze” (paczka 13, punkt 3): kroki, które Piotr kliknął w Task Hub, robi wątek projektu Claude w chmurze (zaplanowane zadanie
@@ -722,7 +729,7 @@ function buildHandler(auth: repo.TokenAuth) {
     });
 
     server.registerTool("ask_question", {
-      title: "Zapytaj Piotra w aplikacji", description: "Zadaje Piotrowi pytanie w Task Hub (nie w czacie): tekst, opcjonalne opcje z zaleceniem (recommended = indeks, why = jedno zdanie, czemu). Pytaj tylko, gdy bez odpowiedzi nie da się sensownie kontynuować; odpowiedź przyjdzie w list_work i get_task. Zadanie z otwartym pytaniem czeka. Nie dla wyboru, który należy do Piotra w jego kroku „Wybierz …” / „Zdecyduj …”: tam klocek question na kartce przez set_blocks.",
+      title: "Zapytaj Piotra w aplikacji", description: "Zadaje Piotrowi pytanie w Task Hub (nie w czacie): tekst, opcjonalne opcje z zaleceniem (recommended = indeks, why = jedno zdanie, czemu). Pytaj tylko, gdy bez odpowiedzi nie da się sensownie kontynuować; odpowiedź przyjdzie w list_work i get_task. Pytanie przy kroku (stepId) wstrzymuje tylko ten krok i kroki, które od niego zależą; pytanie bez stepId wstrzymuje całe zadanie. Nie dla wyboru, który należy do Piotra w jego kroku „Wybierz …” / „Zdecyduj …”: tam klocek question na kartce przez set_blocks.",
       inputSchema: z.object({ taskId: z.string(), stepId: z.string().optional(), text: z.string().max(2000), options: z.array(z.object({ label: z.string().max(80), note: z.string().max(200).optional() })).max(6).optional(), recommended: z.number().int().min(0).optional(), why: z.string().max(300).optional() }),
     }, async (a) => {
       const t = await repo.getTask(ownerId, a.taskId); if (!t) return text("Nie ma takiego zadania.");
