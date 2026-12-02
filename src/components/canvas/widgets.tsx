@@ -11,7 +11,7 @@ import { workFoot, type FeedItem, type WorkBubble } from "@/lib/feed";
 import { Activity, useMinutes } from "@/components/Activity";
 import { draftKeyOf, readDraft, sendKeepingDraft, writeDraft, type Sent } from "@/lib/chat-draft";
 import { fitTextarea, refitOnWidth } from "@/components/GrowTextarea";
-import { CHAT_SIDE_MIN_VW, CHAT_W_DEFAULT, clampChatW, readChatSide, writeChatSide } from "@/lib/chat-side";
+import { CHAT_SIDE_MIN_VW, CHAT_W_DEFAULT, clampChatW, readChatSide, writeChatSide, type ChatMode } from "@/lib/chat-side";
 import { Icon, Lvl, plural, projColor, type ProjectVM } from "./ui";
 import { DUE_KIND_HINTS, DUE_KIND_LABELS, DUE_KINDS, presetOf, REPEAT_PRESETS, REPEAT_UNITS, repeatLabel, unitForm, type DueValue } from "@/lib/due";
 
@@ -380,12 +380,13 @@ function useWide(): boolean {
 // side (paczka 52): widok kroku. Na szerokim ekranie czat to panel po lewej na całą wysokość obok kartki: historia u góry, pole na dole.
 // Ikona historii w polu chowa i pokazuje historię (schowana = zostaje samo pole w lewym dolnym rogu, kartka wraca na całą szerokość).
 // Prawą krawędź panelu da się przeciągnąć (podwójny klik wraca do 380 px); szerokość i stan pokazany/schowany zapamiętuje przeglądarka.
-// Klasy chat-side / chat-dock i --chat-w trafiają na .app, żeby kartka (.detail) i dymki ustawiły się obok panelu.
+// --chat-w trafia na .app, a tryb panelu (onSideMode: side / dock / null) strona wpisuje w className .app (appClass z lib/chat-side),
+// żeby kartka (.detail) i dymki ustawiły się obok panelu w każdej kolejności otwierania (paczka 77).
 // head (krok 04): licznik kolejki Claude w nagłówku czatu po lewej; onSideOpen mówi stronie, czy panel z historią jest otwarty (wtedy pigułka kolejki z rogu znika)
 // paczka 68 (wersja A „Rozmowa z boku”): ask = pytanie Claude na dole wątku, nad polem (albo pasek „Claude pyta w kroku …” w innym kroku);
 // reply = pole odpowiada na to pytanie (napis nad polem, × wraca do zwykłej wiadomości). Jedno pole na ekranie, bez osobnego okna pytania.
 export type DockReply = { questionId: string; label: string };
-export function Dock({ action, taskId, stepId = null, placeholder, busyText, context, historyTitle, queue = null, version = "", side: sideAsked = false, head = null, onSideOpen, stepName, onStep, ask = null, reply = null }: { action: (fd: FormData) => Promise<void>; taskId: string | null; stepId?: string | null; placeholder: string; busyText: string; context?: ReactNode; historyTitle?: string; queue?: Queue | null; version?: string; side?: boolean; head?: ReactNode; onSideOpen?: (open: boolean) => void; stepName?: StepName; onStep?: (id: string) => void; ask?: ReactNode; reply?: DockReply | null }) {
+export function Dock({ action, taskId, stepId = null, placeholder, busyText, context, historyTitle, queue = null, version = "", side: sideAsked = false, head = null, onSideOpen, onSideMode, stepName, onStep, ask = null, reply = null }: { action: (fd: FormData) => Promise<void>; taskId: string | null; stepId?: string | null; placeholder: string; busyText: string; context?: ReactNode; historyTitle?: string; queue?: Queue | null; version?: string; side?: boolean; head?: ReactNode; onSideOpen?: (open: boolean) => void; onSideMode?: (mode: ChatMode) => void; stepName?: StepName; onStep?: (id: string) => void; ask?: ReactNode; reply?: DockReply | null }) {
   const form = useRef<HTMLFormElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const wide = useWide();
@@ -396,19 +397,18 @@ export function Dock({ action, taskId, stepId = null, placeholder, busyText, con
   useEffect(() => { const v = readChatSide(); setSideOpen(v.open); setChatW(clampChatW(v.w, window.innerWidth)); }, []);
   useEffect(() => { setOverlay(false); }, [side]);   // historia ze szkłem nie wraca sama po zamknięciu kroku
   const hist = side ? sideOpen : overlay;
-  useEffect(() => { onSideOpen?.(side && sideOpen); }, [side, sideOpen]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onSideOpen?.(side && sideOpen); onSideMode?.(side ? (sideOpen ? "side" : "dock") : null); }, [side, sideOpen]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onSideMode?.(null), []);   // eslint-disable-line react-hooks/exhaustive-deps
   const setHist = (f: (h: boolean) => boolean) => {
     if (!side) { setOverlay(f); return; }
     setSideOpen((h) => { const n = f(h); writeChatSide({ open: n }); return n; });
   };
-  // panel po lewej: klasa i szerokość na .app (kartka odsuwa się o --chat-w); przy zmianie okna szerokość wraca w granice
+  // panel po lewej: szerokość na .app (kartka odsuwa się o --chat-w); klasa trybu idzie przez onSideMode do className strony;
+  // przy zmianie okna szerokość wraca w granice
   useEffect(() => {
     const app = wrap.current?.closest<HTMLElement>(".app"); if (!app) return;
-    app.classList.toggle("chat-side", side && sideOpen);
-    app.classList.toggle("chat-dock", side && !sideOpen);
     app.style.setProperty("--chat-w", chatW + "px");
-    return () => { app.classList.remove("chat-side", "chat-dock"); };
-  }, [side, sideOpen, chatW]);
+  }, [chatW]);
   useEffect(() => {
     if (!side) return;
     const fit = () => setChatW((w) => clampChatW(w, window.innerWidth));

@@ -15,6 +15,7 @@ import { AgentFeed, Dock, MoreMenu, Namer, TileMenu, Toast, useToast } from "./w
 import type { FeedItem, WorkBubble } from "@/lib/feed";
 import type { AgentQueue } from "@/lib/agent/work";
 import { QueuePanel, StepQueueStatus } from "./Queue";
+import { appClass, type ChatMode } from "@/lib/chat-side";
 import { InlineText } from "@/components/StepFields";
 import { Activity } from "@/components/Activity";
 import { useOwnClock } from "@/components/OwnClock";
@@ -56,6 +57,7 @@ export function TaskCanvas(p: TaskCanvasProps) {
   const [panel, setPanel] = useState<string | null>(() => (p.simple && p.steps[0] ? p.steps[0].id : p.focus && p.steps.some((s) => s.id === p.focus) ? p.focus : null));
   // proste zadanie nie ma kanwy kroków: zamknięcie kartki wraca na główną kanwę
   const closePanel = () => { if (p.simple) { router.push("/"); return; } setPanel(null); setSel(new Set()); };
+  const [chatMode, setChatMode] = useState<ChatMode>(null);   // paczka 77: tryb panelu rozmowy w className .app (nie dopisywany do DOM)
   const [chatOpen, setChatOpen] = useState(false);   // czat po lewej z historią (widok kroku): kolejka przechodzi do jego nagłówka
   const [confirm, setConfirm] = useState(false);
   const [tmenu, setTmenu] = useState<{ id: string | null; x: number; y: number } | null>(null);   // menu kafelka (prawy klik); null = kafelek zadania
@@ -132,7 +134,7 @@ export function TaskCanvas(p: TaskCanvasProps) {
   const layoutNow = () => { undoL.remember(layoutSnapshot(api.current, p.steps.map((s) => s.id), p.groups)); run(() => autoLayout(t.id), "Ułożono"); };
 
   return (
-    <div className={"app" + (panel ? " haspanel" : "")}>
+    <div className={appClass(chatMode, panel ? "haspanel" : null)}>
       {view === "canvas" ? (
         <Canvas zoomKey={"task"} apiRef={api} items={items} size={STEP_SIZE} groups={groups} render={(id) => { const s = byId.get(id)!; return (
             <>
@@ -249,7 +251,7 @@ export function TaskCanvas(p: TaskCanvasProps) {
       {/* krok 04: przy otwartym czacie kolejka Claude to licznik w nagłówku czatu, a status tego kroku stoi nad polem (wyżej, w AgentFeed) */}
       {/* paczka 57: każdy krok ma własny wątek rozmowy; w widoku zadania wątek zadania i skróty do wątków kroków */}
       {/* paczka 68: panel po lewej także na kanwie zadania (pasek na środku znika); pytanie Claude w panelu, bez osobnego okna */}
-      <Dock action={chat} taskId={ctxGlobal ? null : t.id} stepId={ctxStep?.id ?? null} side onSideOpen={setChatOpen}
+      <Dock action={chat} taskId={ctxGlobal ? null : t.id} stepId={ctxStep?.id ?? null} side onSideOpen={setChatOpen} onSideMode={setChatMode}
         ask={askNode} reply={askHere && ask ? { questionId: ask.id, label: ask.label ? `z kroku ${ask.label}` : "Claude" } : null}
         head={<QueuePanel variant="head" queue={p.agentQueue} taskId={t.id} onToast={show} onStop={(id) => run(async () => show(await stopWork(t.id, id)))} events={p.feed} onStep={openStep} />} busyText={p.aiOn ? "Agent myśli…" : "Zapisuję…"}
         historyTitle={ctxStep && !p.simple ? `Rozmowa w kroku ${pad(ctxStep.idx)}` : "Rozmowa w zadaniu"} onStep={openStep}
