@@ -919,6 +919,8 @@ async function listSamplesDb(ownerId: string): Promise<TimeSample[]> {
 // czas Claude'a: start_step stawia znacznik; zamknięcie albo oddanie kroku dolicza sekundy i go kasuje
 export async function markAgentStart(stepId: string): Promise<void> { await sql()`update steps set agent_started_at = now(), left_at = null where id = ${stepId}`; }
 // agent oddał krok, bo nie dał rady (leave_step bez czekania): kafelek „Potrzebna pomoc”
+// paczka 77: GPT oddał krok z braku konektora: krok idzie do Claude'a od razu (bez left_at, więc bez kafelka „Potrzebna pomoc” i bez czekania na Piotra)
+export async function routeToClaude(stepId: string): Promise<void> { await sql()`update steps set need = ${sql().json({ kind: "claude" } as never)}, left_at = null where id = ${stepId}`; }
 export async function markLeft(stepId: string, need: Step["need"] = null): Promise<void> { await sql()`update steps set left_at = now(), need = ${need ? sql().json(need as never) : null} where id = ${stepId}`; }
 // ostatni sygnał Piotra w każdym zadaniu (jego wiadomość albo odpowiedź na pytanie): krok oddany z braku dostępu wraca po nim do pracy (paczka 22)
 export async function lastOwnerSignals(ownerId: string): Promise<Record<string, string>> {

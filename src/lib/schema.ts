@@ -287,6 +287,8 @@ export const Step = z.object({
   need: z.union([
     z.object({ kind: z.literal("folder"), folder: z.enum(["code", "files", "tools"]), path: z.string().max(400) }),
     z.object({ kind: z.literal("piotr") }),
+    // paczka 77: GPT oddał krok, bo nie ma konektora aplikacji (ClickUp, Slack…): następny bieg robi go Claude, bez kafelka „Potrzebna pomoc”
+    z.object({ kind: z.literal("claude") }),
   ]).nullable().optional(),
   leftAt: z.string().nullable().optional(),         // agent oddał krok, bo nie dał rady (nie z czekania): kafelek „Potrzebna pomoc” do następnej zmiany stanu        // oddany, bo czeka na ten krok (dowolne zadanie); do jego zrobienia nie wraca do list_work
   lastRun: z.object({ model: z.string().nullable(), effort: z.string().nullable(), at: z.string() }).nullable().optional(),   // „ostatnio: model · wysiłek”

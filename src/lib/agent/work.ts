@@ -206,8 +206,9 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
     if (waitingWhole.has(s.task.id)) continue;
     for (const st of s.task.steps) {
       if (waitingStep.has(st.id)) continue;
+      // paczka 77: krok, który GPT oddał z braku konektora (need claude), robi Claude
       // krok z aplikacją z konta Claude, z kodem, plikiem albo modelem wybranym na karcie zostaje przy Claude także po przełączeniu na GPT
-      const c = gpt && gptCanStep(st) ? viaGpt(forStep(st, s.task.id)) : forStep(st, s.task.id);
+      const c = gpt && gptCanStep(st) && st.need?.kind !== "claude" ? viaGpt(forStep(st, s.task.id)) : forStep(st, s.task.id);
       // grafiki kroku (paczka 29): agent ogląda tylko je; [] = krok bez grafik, brak listy = krok sprzed przypisywania
       const pics = st.attachmentIds ? (st.attachmentIds.length ? ` | grafiki kroku: ${st.attachmentIds.map((id) => `[${id}]`).join(", ")} (get_attachment tylko te)` : " | bez grafik") : "";
       const line = `- krok [${st.id}] „${st.title}” (${st.tool}) w zadaniu [${s.task.id}] „${s.task.title}”${st.detail ? ": " + st.detail.slice(0, 200) : ""}${pics}`;

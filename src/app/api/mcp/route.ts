@@ -15,7 +15,7 @@ import { finishStep, layoutPreset } from "@/lib/services";
 import { PRESETS, presetName, type PresetKey } from "@/lib/canvas/presets";
 import { composeStatic } from "@/lib/agent/compose";
 import { appName, Blocks, ChangedFile, Fact, isAppProject, isOwnerStep, normalizeTool, SPHERES, sphereOf, type Block, type Step } from "@/lib/schema";
-import { destOf, doneChat, isDeployStep, isProjectStep, PROJECT_RE, stepKind, keepOwnerAnswers, leaveChat, manualOf, MANUAL_MARK, whyOf, projectPrompt, READ_RE, sameTarget } from "@/lib/stepcard";
+import { destOf, doneChat, isDeployStep, isProjectStep, PROJECT_RE, stepKind, keepOwnerAnswers, leaveChat, gptHandoffChat, CONNECTOR_NEED_RE, manualOf, MANUAL_MARK, whyOf, projectPrompt, READ_RE, sameTarget } from "@/lib/stepcard";
 import { shortTitle } from "@/lib/auto";
 import { sql } from "@/lib/db";
 import { originOf, wwwAuthenticate } from "@/lib/oauth";
@@ -29,6 +29,7 @@ import { AGENT_MAX_SEC, elapsedSec } from "@/lib/time";
 import { appKey, approvalSig, approvalValid, coerceAgentDrafts, draftOf, draftsOf, forgedDraftStatus, isExternalApp, isGitDraft, isLocalFile, isPromptDraft, isSendable } from "@/lib/agent/approval";
 import { matchProjectName } from "@/lib/project-guess";
 import { MAX_ESCALATION, normalizeLevel } from "@/lib/agent/models";
+import { isGptModel } from "@/lib/agent/runner";
 import { DUE_KINDS, isIsoDay, Repeat } from "@/lib/due";
 import { dayActivity, groupDayWork } from "@/lib/day-work";
 import { historyText, PAST_HEAD, threadLabel } from "@/lib/agent/history";
@@ -645,6 +646,17 @@ function buildHandler(auth: repo.TokenAuth) {
       // na jaki krok czeka (paczka 14, punkt 1): waitFor albo krok wskazany w powodzie czekania; każde oddanie zapisuje to od nowa
       const all = (await repo.listTasks(ownerId)).flatMap((t) => t.steps.map((x) => ({ id: x.id, taskId: t.id, title: x.title })));
       const waitFor = a.waitFor && a.waitFor !== st.id && all.some((x) => x.id === a.waitFor) ? a.waitFor : waitTarget(a.reason, { id: st.id, taskId, title: st.title }, all);
+      // paczka 77: bieg GPT (Codex ma tylko konektor Task Hub) oddał krok, bo potrzebuje aplikacji (ClickUp, Slack, poczta…): krok przechodzi do Claude'a,
+      // który ma te konektory. Piotr nic nie musi robić: bez „Potrzebna pomoc”, bez wyższego poziomu, krótki dymek, że krok zrobi Claude
+      const run = await runOf();
+      if (!waitFor && !a.needFolder && isGptModel(run?.model) && CONNECTOR_NEED_RE.test(a.reason) && st.need?.kind !== "claude") {
+        await repo.addChat(ownerId, taskId, "agent", gptHandoffChat(st.title, a.reason), { stepId: st.id, why: a.reason });
+        await repo.setWaitFor(st.id, null);
+        await repo.routeToClaude(st.id);
+        await mark(st.id, "oddał krok Claude'owi");
+        await markRun();
+        return text("Krok przejdzie do Claude'a, który ma konektory aplikacji.");
+      }
       // dymek krótko: stan i czego trzeba od Piotra (paczka 15, punkt 1); pełny powód zostaje w historii rozmowy i w kontekście agenta (why)
       await repo.addChat(ownerId, taskId, "agent", leaveChat(st.title, a.reason, !!waitFor), { stepId: st.id, why: a.reason });
       await repo.setWaitFor(st.id, waitFor);

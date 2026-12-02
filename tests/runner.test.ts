@@ -5,6 +5,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { codexEffort, codexStateOf, gptCanStep, gptChoice, gptModelOf, runnerOf } from "@/lib/agent/runner";
 import { modelLabel, runLabel, choiceOf, modelConfig, type ModelConfig } from "@/lib/agent/models";
 import { codexWorkPrompt } from "@/lib/bridge";
+import { CONNECTOR_NEED_RE, gptHandoffChat } from "@/lib/stepcard";
 
 const MODELS = {
   choices: ["fable", "opus", "sonnet", "haiku"],
@@ -48,6 +49,19 @@ describe("przełącznik Claude | GPT: reguły", () => {
     expect(p).toContain("list_work");
     expect(p).not.toContain("KROK Z KODEM");
     expect(p).toContain("szkic do zatwierdzenia");
+  });
+});
+
+describe("paczka 77: GPT bez konektora oddaje krok Claude'owi", () => {
+  it("powód z konektorem rozpoznany, dymek mówi, że zrobi Claude i Piotr nic nie musi robić", () => {
+    expect(CONNECTOR_NEED_RE.test("Potrzebny konektor ClickUp z konta Claude.")).toBe(true);
+    expect(CONNECTOR_NEED_RE.test("nie rozumiem opisu")).toBe(false);
+    const t = gptHandoffChat("Sprawdź granice ról", "potrzebny konektor ClickUp");
+    expect(t).toBe("GPT nie ma dostępu do ClickUpa w kroku „Sprawdź granice ról”, więc zrobi go Claude. Nic nie musisz robić.");
+    expect(gptHandoffChat("Krok", "potrzebny konektor")).toContain("aplikacji potrzebnej");
+  });
+  it("prompt Codex: krok z aplikacją oddaje bez blocked, przejdzie do Claude'a", () => {
+    expect(codexWorkPrompt()).toContain("przejdzie sam do Claude'a");
   });
 });
 

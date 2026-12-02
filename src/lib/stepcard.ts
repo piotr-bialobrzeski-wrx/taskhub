@@ -380,6 +380,13 @@ export function leaveChat(title: string, reason: string, waits: boolean): string
   if (waits || /^[\s„"'(]*czeka(m|my|ją)?(?=[\s,:;.]|$)/i.test(reason)) return `Krok ${q} czeka na inny krok. Nic nie musisz robić.`;
   return `Nie zrobiłem kroku ${q}. Potrzebuję, abyś coś zrobił.`;
 }
+// paczka 77: GPT na Macu (Codex) ma tylko Task Hub; gdy oddaje krok, bo potrzebuje aplikacji, krok robi Claude. Dymek mówi to wprost, bez prośby do Piotra
+export const CONNECTOR_NEED_RE = /konektor|connector|clickup|slack|gmail|poczt|kalendarz|calendar|dysk|drive|figm|github|notion|coda/i;
+const APP_NAMES: [RegExp, string][] = [[/clickup/i, "ClickUpa"], [/slack/i, "Slacka"], [/gmail|poczt/i, "poczty"], [/kalendarz|calendar/i, "kalendarza"], [/dysk|drive/i, "Dysku"], [/figm/i, "Figmy"], [/github/i, "GitHuba"], [/notion/i, "Notion"], [/coda/i, "Cody"]];
+export function gptHandoffChat(title: string, reason: string): string {
+  const app = APP_NAMES.find(([re]) => re.test(reason))?.[1];
+  return `GPT nie ma dostępu do ${app ?? "aplikacji potrzebnej"} w kroku „${shortTitle(title, 70)}”, więc zrobi go Claude. Nic nie musisz robić.`;
+}
 // paczka 50: czynność, której aplikacja nie udostępnia przez API (np. odpięcie subtaska od parenta w ClickUpie). Agent albo bieg wysyłki
 // oddaje krok z powodem „RĘCZNIE: co kliknąć i gdzie | link”, a krok wraca do Piotra jako jego krok z tą instrukcją (decyzja Piotra 2026-11-04)
 export const MANUAL_MARK = "RĘCZNIE:";
