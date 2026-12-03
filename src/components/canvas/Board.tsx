@@ -11,6 +11,7 @@ import { msgCount } from "@/lib/auto";
 import type { FeedItem, WorkBubble } from "@/lib/feed";
 import type { AgentQueue } from "@/lib/agent/work";
 import { QueuePanel } from "./Queue";
+import { appClass, type ChatMode } from "@/lib/chat-side";
 import { AddButton, AgentPill, BackPill, BrandButton, MakePill, ViewPill, useFitBar, useView } from "./pills";
 import type { CodexState, Runner } from "@/lib/agent/runner";
 import { SearchPill } from "./SearchPill";
@@ -114,6 +115,7 @@ export function Board(p: BoardProps) {
   useFitBar(barRef);   // paczka 61: za wąsko = same ikony
   const api = useRef<CanvasApi | null>(null);
   const [sel, setSel] = useState<Set<string>>(new Set());
+  const [chatMode, setChatMode] = useState<ChatMode>(null);   // paczka 77: tryb panelu rozmowy w className .app
   const [chatOpen, setChatOpen] = useState(false);   // paczka 68: panel rozmowy po lewej z historią: kolejka przechodzi do jego nagłówka
   const [selGroup, setSelGroup] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -240,7 +242,7 @@ export function Board(p: BoardProps) {
   const archRows = (arch === "done" ? p.archive.done : p.archive.trash).filter((r) => !words.length || matches(norm(`${r.title} ${r.summary ?? ""} ${r.project ?? ""}`), words));
 
   return (
-    <div className="app">
+    <div className={appClass(chatMode)}>
       {off ? null : view === "canvas" ? (
         <Canvas zoomKey="board" apiRef={api} items={items} size={TASK_SIZE} groups={groups} render={(id) => <TaskTileView t={byId.get(id)!} />}
           selected={sel} onSelect={(s) => { setSel(s); setConfirm(false); }} selectedGroup={selGroup} onSelectGroup={setSelGroup} renaming={renaming} onRename={(id, name) => setRenaming(name == null ? null : id)}
@@ -374,7 +376,7 @@ export function Board(p: BoardProps) {
       {off ? null : <AgentFeed items={p.feed} work={p.work ?? null} onWithdraw={() => withdrawMessages(null).then(show)} onQueueNext={(key) => queueNext(key, null).then(show)} queue={chatOpen ? null : <QueuePanel queue={p.agentQueue} onToast={show} onStop={(id) => stopWork(p.agentQueue.now?.taskId ?? "", id).then(show)} events={p.feed} />} />}
 
       {/* paczka 68 (wersja A „Rozmowa z boku”): rozmowa w panelu po lewej także na głównej kanwie; kolejka Claude w jego nagłówku */}
-      {off ? null : <Dock action={chat} taskId={null} side onSideOpen={setChatOpen} historyTitle="Rozmowa o wszystkich zadaniach"
+      {off ? null : <Dock action={chat} taskId={null} side onSideOpen={setChatOpen} onSideMode={setChatMode} historyTitle="Rozmowa o wszystkich zadaniach"
         head={<QueuePanel variant="head" queue={p.agentQueue} onToast={show} onStop={(id) => stopWork(p.agentQueue.now?.taskId ?? "", id).then(show)} events={p.feed} />}
         busyText={p.aiOn ? "Agent myśli…" : "Zapisuję…"} placeholder="Co masz na głowie? Wklej maila, wiadomość albo opisz zadanie…" />}
       <Toast text={toast} />

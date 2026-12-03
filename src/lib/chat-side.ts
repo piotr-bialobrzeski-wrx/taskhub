@@ -16,6 +16,15 @@ export function clampChatW(w: number, vw: number): number {
   return Math.round(Math.min(max, Math.max(CHAT_W_MIN, w)));
 }
 
+// Paczka 77 (układ kartki przy otwartej rozmowie): klasa panelu rozmowy na .app.
+// Stoi w className renderowanym przez Reacta (Board, TaskCanvas), nie jest dopisywana ręcznie do DOM:
+// React przy każdej zmianie className (np. otwarcie kartki kroku dodaje „haspanel”) nadpisywał ręcznie dodaną klasę,
+// więc otwarta rozmowa, a potem kartka = kartka na całe okno pod rozmową. Teraz kolejność otwierania nie ma znaczenia.
+export type ChatMode = "side" | "dock" | null;   // side = panel z historią po lewej, dock = samo pole w rogu, null = brak panelu (telefon, wąskie okno)
+export function appClass(mode: ChatMode, ...extra: (string | false | null | undefined)[]): string {
+  return ["app", mode ? "chat-" + mode : null, ...extra].filter(Boolean).join(" ");
+}
+
 type Store = Pick<Storage, "getItem" | "setItem">;
 const store = (): Store | null => { try { return typeof window === "undefined" ? null : window.localStorage; } catch { return null; } };
 
