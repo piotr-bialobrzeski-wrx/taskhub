@@ -6,7 +6,7 @@ import * as repo from "@/lib/repo";
 import { bundle } from "@/lib/services";
 import { composeStatic } from "@/lib/agent/compose";
 import { breakdownPrompt, handoffPrompt, claudeUrl } from "@/lib/agent/handoff";
-import { EXTERNAL_TOOLS, isOwnerStep, sphereOf, toolLabel, type Block, type Question, type Step, type Task } from "@/lib/schema";
+import { DECISION_TITLE_RE, EXTERNAL_TOOLS, isOwnerStep, needsOwnerCard, sphereOf, toolLabel, type Block, type Question, type Step, type Task } from "@/lib/schema";
 import { agentMinOf, estOf, fmtMin, remainEst, spentMin, taskAgent, taskSpent, todayISO } from "@/lib/time";
 import { isComplete } from "@/lib/priority";
 import { availableProviders } from "@/lib/ai";
@@ -375,6 +375,9 @@ function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, orig
         {h.from ? <span className="howto-from">Instrukcja z kroku <a href={`/tasks/${t.id}?step=${h.from.id}`} title={h.from.title}>{String(h.from.idx).padStart(2, "0")} {shortTitle(h.from.title.replace(/^Zleć w projekcie:\s*/i, ""), 40)}</a></span> : null}
       </div>)}
       {done && kind === "decision" && decisionText(s) ? <div className="note">{decisionText(s)}</div> : null}
+      {/* paczka 79: krok decyzji bez pytania czeka na kartkę od Claude'a (osobna pozycja kolejki), zamiast zostawiać Piotra z samym „Zrobione” */}
+      {needsOwnerCard(s) && DECISION_TITLE_RE.test(s.title.trim()) && s.dependsOn.every((d) => t.steps.find((x) => x.id === d)?.status === "done")
+        ? <div className="note">Claude układa pytania z opcjami do tego kroku. Pojawią się tu za chwilę.</div> : null}
       {pframe}
       {done && result.length ? <BlocksView links={cl} blocks={result} form={form} indexOf={indexOf} /> : null}
       {done && lines.length ? <div className="stack">{lines.map((l, i) => l.confirm

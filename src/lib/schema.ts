@@ -443,6 +443,14 @@ export const doneByOf = (s: Pick<Step, "tool" | "doneBy">): "owner" | "agent" =>
 // jego kartkę po zrobieniu (paczka 9). Tu, nie w stepcard.ts: ten plik importuje komponent kliencki, a stepcard ciągnie node:crypto.
 // (?=…|$), nie \b: po „ę” granica słowa nie działa; przecinek, dwukropek i średnik po słowie też liczą się jako koniec słowa
 export const DECISION_TITLE_RE = /^(wybierz|zdecyduj|ustal|wybór|decyzja|zatwierdź)(?=[\s,:;]|$)/i;
+// paczka 79: kartka kroku Piotra, którą trzeba jeszcze ułożyć. Od paczki 75 kroki agenta biegną równolegle i nie ruszają cudzych kartek,
+// więc kartki kroku decyzji nikt nie wypełniał: Piotr dostawał sam przycisk „Zrobione” i pole „Co wybrałeś?”. Krok decyzji bez pytania
+// i inny krok Piotra po krokach agenta z pustą kartką dostaje osobną pozycję kolejki, która układa kartkę (cel, pytania z opcjami albo instrukcja)
+export const needsOwnerCard = (s: Pick<Step, "tool" | "title" | "status" | "dependsOn" | "blocks">) => {
+  if (s.tool !== "manual" || s.status !== "todo") return false;
+  const blocks = s.blocks ?? [];
+  return DECISION_TITLE_RE.test(s.title.trim()) ? !blocks.some((b) => b.type === "question") : s.dependsOn.length > 0 && !blocks.length;
+};
 // „w ClickUpie”, „na Slacku”: dokąd idzie treść, odmienione; nieznana aplikacja dostaje „· Nazwa”
 export const TOOL_IN: Record<string, string> = {
   clickup: "w ClickUpie", slack: "na Slacku", gmail: "mailem", calendar: "w kalendarzu", github: "na GitHubie", figma: "w Figmie", mural: "w Muralu", whatsapp: "na WhatsAppie",
