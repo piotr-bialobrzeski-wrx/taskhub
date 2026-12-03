@@ -14,9 +14,9 @@ const plural = (n: number, one: string, few: string, many: string) =>
 const short = (iso: string) => `${Number(iso.slice(8, 10))}.${iso.slice(5, 7)}`;
 const DLONG = ["poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela"];
 const MON = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
-const STATE: Partial<Record<DayCell["kind"], string>> = { draft: "Szkic, czeka na Ciebie", approved: "Zatwierdzony, czeka na wysyłkę", sent: "Wysłany", closed: "Zamknięty bez wysyłki" };
+const STATE: Partial<Record<DayCell["kind"], string>> = { draft: "Szkic, czeka na Ciebie", approved: "Zatwierdzony, czeka na wysyłkę", sent: "Wysłany", closed: "Zamknięty bez wysyłki", planned: "Zaplanowany, szkicu jeszcze nie ma", missing: "Brak szkicu" };
 const LABEL: Record<DayCell["kind"], string> = {
-  sent: "wysłany", approved: "zatwierdzony", draft: "szkic", closed: "zamknięty bez wysyłki", missing: "brak kroku", today: "dziś: dodaj", free: "", future: "",
+  sent: "wysłany", approved: "zatwierdzony", draft: "szkic", closed: "zamknięty bez wysyłki", planned: "zaplanowany", missing: "brak kroku", today: "dziś: dodaj", free: "", future: "",
 };
 
 // paczka 70: po kliknięciu kafelek mówi „w kolejce” i nie wysyła drugi raz (30.11 cztery kliknięcia bez widocznej reakcji = cztery prośby)
@@ -38,7 +38,9 @@ export function MonthDays({ taskId, view, cards }: { taskId: string; view: Month
   const lead = view.cells[0]?.weekday ?? 0;
   const c = view.count;
   const withStep = view.cells.filter((x) => x.step);
-  const first = [...withStep].reverse().find((x) => x.kind === "draft") ?? withStep.find((x) => x.kind === "today") ?? withStep[withStep.length - 1] ?? null;
+  // paczka 76: dni zaplanowane (krok bez szkicu) też mają krok, więc „ostatni dzień z krokiem” to ostatni ze szkicem
+  const withSheet = withStep.filter((x) => x.kind !== "planned" && x.kind !== "missing");
+  const first = [...withStep].reverse().find((x) => x.kind === "draft") ?? withSheet[withSheet.length - 1] ?? withStep[0] ?? null;
   const [sel, setSel] = useState<string | null>(first?.date ?? null);
   const cur = withStep.find((x) => x.date === sel) ?? first;
   const card = cur?.step && cards ? cards[cur.step.id] : null;
@@ -50,12 +52,24 @@ export function MonthDays({ taskId, view, cards }: { taskId: string; view: Month
         {c.approved ? <span className="chip md-c approved" title="Aplikacja na Macu wysyła zatwierdzone wpisy przez konektor">Zatwierdzone, czekają na wysyłkę: {c.approved}</span> : null}
         {c.draft ? <span className="chip md-c draft">Szkice do zatwierdzenia: {c.draft}</span> : null}
         {view.missing.length ? <span className="chip md-c missing" title={view.missing.map(short).join(", ")}>Brak kroku: {view.missing.length > 3 ? `${view.missing.length} ${plural(view.missing.length, "dzień", "dni", "dni")}` : view.missing.map(short).join(", ")}</span> : null}
+        {view.planned ? <span className="chip md-c planned">Zaplanowane: {view.planned} {plural(view.planned, "dzień", "dni", "dni")}</span> : null}
         <span className="chip">Razem w miesiącu: {longDuration(view.minutes)}</span>
       </div>
       <div className="md-grid" role="grid" aria-label={`Dni miesiąca: ${view.label}`}>
         {WD.map((d) => <div key={d} className="md-wd">{d}</div>)}
         {Array.from({ length: lead }, (_, i) => <div key={"e" + i} />)}
         {view.cells.map((cell) => {
+          if (cell.step && (cell.kind === "planned" || cell.kind === "missing")) {
+            // paczka 76: krok dnia bez szkicu; klik pokazuje jego kartę pod kalendarzem
+            const s = cell.step;
+            return (
+              <button type="button" key={cell.date} className={`md-day ${cell.kind}${cur?.date === cell.date ? " on" : ""}`} aria-pressed={cur?.date === cell.date} onClick={() => setSel(cell.date)} title={s.title}>
+                <span className="md-n">{cell.day} <i>· {String(s.no).padStart(2, "0")}</i>{cell.more ? <i> +{cell.more}</i> : null}</span>
+                <b>{cell.kind === "missing" ? "brak szkicu" : LABEL.planned}</b>
+                <span className="md-s">{cell.kind === "missing" ? "agent zbierze wpisy" : cell.holiday ?? (cell.weekday >= 5 ? "weekend" : "wieczorem")}</span>
+              </button>
+            );
+          }
           if (cell.step) {
             const s = cell.step;
             return (
@@ -80,6 +94,7 @@ export function MonthDays({ taskId, view, cards }: { taskId: string; view: Month
       <div className="md-leg">
         <span><i className="sent" />wysłany</span><span><i className="approved" />zatwierdzony, czeka na wysyłkę</span>
         <span><i className="draft" />szkic do zatwierdzenia</span><span><i className="missing" />dzień roboczy bez kroku</span>
+        {view.planned ? <span><i className="planned" />zaplanowany, bez szkicu</span> : null}
       </div>
       {cur?.step && card ? (
         <div className="md-dayc">
