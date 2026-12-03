@@ -1,6 +1,6 @@
 // Co czeka na agenta: jedna funkcja dla list_work (tekst dla Claude) i dla mostka na komputerze (same liczby, bez skutków ubocznych).
 import * as repo from "@/lib/repo";
-import { isAppCodeStep, type Step, type Task } from "@/lib/schema";
+import { isAppCodeStep, needsOwnerCard, type Step, type Task } from "@/lib/schema";
 import { brief, scoreAll } from "./context";
 import { approvalValid, draftOf, isPromptDraft, isSendable, type Draft } from "./approval";
 import { choiceOf, modelConfig, runLabel, stepChoice, type Choice } from "./models";
@@ -24,7 +24,9 @@ export const DEST_RULE = "Krok, którego wynik ma trafić do aplikacji (ticket, 
 // projekt z treści: zadanie bez projektu, którego treść wskazuje projekt z listy, dostaje go przy rozpisaniu; agent nie zakłada nowych projektów
 export const PROJECT_RULE = "Projekt: zadanie „bez projektu”, którego treść wskazuje projekt z list_projects (nazwa, także odmieniona, np. „z projektu Shiftwow”, „w Task Hubie”, albo nazwa firmy projektu), dostaje go przy rozpisaniu przez update_task(project = dokładna nazwa z listy); nie twórz nowych projektów i nie zgaduj, gdy treść żadnego nie wskazuje (zostaw bez projektu).";
 // lista elementów, o którą prosi Piotr (tickety, wątki, maile jako kroki), to jego otwarte kroki z treścią na kartce, nie zrobione odczyty Claude'a
-export const DECISION_RULE = "Decyzja Piotra: krok Piotra, w którym ma coś wybrać, zdecydować albo zatwierdzić wariant (Wybierz…, Zdecyduj…, Ustal…), ma na kartce przez set_blocks to, z czego wybiera (klocki table, list, free: kartka pokazuje je rozwinięte zaraz pod pytaniem, a facts, thread, mail, comment, media i link zwija pod „Skąd to wiemy”, więc materiału wyboru nie dawaj jako facts), i klocek question z opcjami (options z label i note, recommended = indeks zalecanej, why = jedno zdanie uzasadnienia przy jej przycisku); jego odpowiedź zamyka krok, wraca do Ciebie w rozmowie, a kartka zrobionego kroku zostaje w get_task (KARTKA ZROBIONEGO KROKU). Bez pytania na kartce Piotr musi wpisać wybór ręcznie przy „Zrobione” (pole „Co wybrałeś?”): trafia tylko do pola wynik, bez opcji i tabeli, więc zawsze daj pytanie na kartce.";
+export const DECISION_RULE = "Decyzja Piotra: krok Piotra, w którym ma coś wybrać, zdecydować albo zatwierdzić wariant (Wybierz…, Zdecyduj…, Ustal…), ma na kartce przez set_blocks to, z czego wybiera (klocki table, list, free: kartka pokazuje je rozwinięte zaraz pod pytaniem, a facts, thread, mail, comment, media i link zwija pod „Skąd to wiemy”, więc materiału wyboru nie dawaj jako facts), i klocek question z opcjami (options z label i note, recommended = indeks zalecanej, why = jedno zdanie uzasadnienia przy jej przycisku); jego odpowiedź zamyka krok, wraca do Ciebie w rozmowie, a kartka zrobionego kroku zostaje w get_task (KARTKA ZROBIONEGO KROKU). Bez pytania na kartce Piotr musi wpisać wybór ręcznie przy „Zrobione” (pole „Co wybrałeś?”): trafia tylko do pola wynik, bez opcji i tabeli, więc zawsze daj pytanie na kartce. Gdy krok decyzji przychodzi po krokach agenta, jego kartkę układa osobna pozycja (KARTKI KROKÓW PIOTRA DO UŁOŻENIA), kiedy tamte kroki są zrobione: przy rozpisaniu wpisz pytania do opisu kroku, a krok agenta zostawia cały wynik na swojej kartce.";
+// paczka 79: jak ułożyć kartkę kroku Piotra (cel, pytania z opcjami albo instrukcja); materiał zrobionych kroków kartka pokazuje sama pod „Skąd to wiemy”
+export const CARD_SECTION = "KARTKI KROKÓW PIOTRA DO UŁOŻENIA (krok robi Piotr, a jego kartka nie ma jeszcze pytania z opcjami albo jest pusta; tylko ułóż kartkę: nie zaczynaj i nie zamykaj kroku, nie zmieniaj innych kroków). get_task, przeczytaj opis kroku, kartki zrobionych kroków, po których przyszedł (KARTKA ZROBIONEGO KROKU), i rozmowę w zadaniu, get_rules z projectId zadania. Potem jeden set_blocks na tym kroku z pełnym zestawem klocków: najpierw klocek text z title „Cel tego kroku”: 1-2 zdania, co Piotr tu rozstrzyga albo robi i co się stanie po jego wyborze. Krok decyzji (Zdecyduj, Wybierz, Ustal, Zatwierdź): każda sprawa z opisu kroku i z wyników kroków przed nim to osobny klocek question (context 1-2 zdania, text = pytanie o czynność i miejsce, options 2-6 z label i note, recommended, why; wybór pozycji z listy jako pick many z on przy proponowanych); pod pytaniami tabela albo lista, z której wybiera (nie facts). Inny krok Piotra: klocek howto (goal, czynności po kolei z where, cmd, expect, open). Nigdy nie zostawiaj kroku decyzji bez klocka question: gdy Piotr naprawdę tylko zatwierdza, pytanie z opcjami „Zatwierdzam” i „Poprawić” z note, co dokładnie. Wyniku kroków przed nim nie kopiuj w całości: kartka sama pokaże go pod „Skąd to wiemy”. Na koniec reply_chat z stepId tego kroku: jedno zdanie, że pytania czekają.";
 export const ITEMS_RULE = "Lista elementów: gdy Piotr prosi o elementy jako kroki (tickety, wątki, maile, dokumenty: „każdy X jako osobny krok”, „pokaż ich treść w krokach”), każdy element to jego otwarty krok (tool manual, est 5), title = tytuł elementu w jego języku (bez przerabiania na czasownik), a na kartce przez set_blocks klocek free z treścią elementu 1:1 (Markdown) i klocek link do źródła; takich kroków nie oznaczaj jako zrobione. Jako zrobiony odczyt (add_steps.done) wchodzi tylko praca przygotowawcza (wybór, filtr, analiza), jednym krokiem.";
 // wiadomość z głównej kanwy albo paska (paczka 29): polecenie zrób od razu, nowe zadanie tylko dla nowej pracy; które jest które, mówi zasada w bazie
 export const COMMANDS_HEAD = "WIADOMOŚCI Z GŁÓWNEJ KANWY (Piotr pisał na głównej kanwie albo w szybkim pasku, poza zadaniem; najpierw to). Najpierw get_rules z topic „polecenia”: zasada mówi, kiedy to polecenie do zrobienia od razu, a kiedy nowa praca. Polecenie (pogrupuj kafelki, znajdź zadania, otwórz krok, przenieś do projektu, zmień termin, pytanie o stan) zrób od razu narzędziami Task Hub (list_tasks, get_task, update_task, group_canvas dla podziału całej kanwy, z preset, gdy Piotr chce gotowego układu: projects według projektów, due według terminu, state według stanu, lanes pilne i szybkie; create_group dla jednej dodatkowej grupy…), bez nowego zadania. Nowa praca: create_task z krótkim tytułem i projektem z listy, bez kroków (rozpisze je osobny bieg, jak każde zadanie bez kroków). Niejasne: odpowiedz jednym pytaniem, nic nie zakładaj. Każdą wiadomość kończysz reply_canvas z messageIds = jej id: co zrobiłeś albo odpowiedź; gdy prowadzi do zadania albo kroku, podaj taskId (i stepId), Piotr dostanie przycisk „Otwórz”. Polecenie, którego Task Hub nie umie (usuwanie, zmiana układu poza grupami), opisz w reply_canvas i zapytaj, czy zrobić z tego zadanie:";
@@ -68,11 +70,11 @@ export function retryAfterLeft(leftAt: string, signalAt: string | null | undefin
 }
 // kolejka agenta (paczka 18): każda pozycja listy pracy z kluczem; Piotr ustawia kolejność w panelu w lewym dolnym rogu (ustawienie queueOrder),
 // a lista pracy daje te pozycje na początek, w jego kolejności (sekcja NAJPIERW), i od nich bieg bierze model
-export type QueueKind = "chat" | "going" | "breakdown" | "answer" | "step" | "file" | "draft" | "title";
+export type QueueKind = "chat" | "going" | "breakdown" | "answer" | "step" | "file" | "draft" | "title" | "card";
 // lockStep (paczka 75): krok, który bieg tej pozycji blokuje (null = całe zadanie: rozpisanie, wiadomość do zadania, tytuł); sig: odcisk treści pozycji
 // (aplikacja na Macu nie bierze od razu drugi raz pozycji, która po udanym biegu wygląda tak samo)
 export type QueueItem = { key: string; kind: QueueKind; taskId: string; taskTitle: string; stepId: string | null; label: string; rank: number; line: string; taken: boolean; choice: Choice | null; lockStep: string | null; sig: string };
-export const QUEUE_KINDS: Record<QueueKind, string> = { chat: "odpowiedź na Twoją wiadomość", going: "krok w toku", breakdown: "rozpisanie na kroki", answer: "Twoja odpowiedź na pytanie", step: "krok do zrobienia", file: "plik na Macu", draft: "szkic do zatwierdzenia", title: "skrócenie tytułu" };
+export const QUEUE_KINDS: Record<QueueKind, string> = { chat: "odpowiedź na Twoją wiadomość", going: "krok w toku", breakdown: "rozpisanie na kroki", answer: "Twoja odpowiedź na pytanie", step: "krok do zrobienia", file: "plik na Macu", draft: "szkic do zatwierdzenia", title: "skrócenie tytułu", card: "kartka Twojego kroku" };
 export const queueOrderOf = (settings: Record<string, unknown>): string[] => (Array.isArray(settings.queueOrder) ? settings.queueOrder.filter((x): x is string => typeof x === "string") : []);
 // kolejność kolejki: najpierw pozycje ustawione przez Piotra (w jego kolejności), potem reszta tak, jak bierze ją agent (sekcje listy po kolei)
 export function orderQueue<T extends Pick<QueueItem, "key" | "rank">>(items: T[], order: string[]): T[] {
@@ -198,10 +200,10 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
   const answered = allAnswered.filter((q) => take(forTaskMsg(q.taskId, q.stepId), 4,
     { key: `answer:${q.id}`, kind: "answer", taskId: q.taskId, taskTitle: titleOf.get(q.taskId) ?? "", stepId: q.stepId ?? null, label: `Twoja odpowiedź: „${String(q.answer ?? "").slice(0, 80)}”`, line: `odpowiedź na pytanie w zadaniu [${q.taskId}] (sekcja ODPOWIEDZI PIOTRA)` }));
-  const going: string[] = [], approved: string[] = [], ready: string[] = [], approval: string[] = [], held: string[] = [], files: string[] = [];
-  const RANK = new Map<string[], number>([[going, 1], [approved, 2], [held, 2], [ready, 5], [files, 6], [approval, 7]]);
-  const KIND = new Map<string[], QueueKind>([[going, "going"], [ready, "step"], [files, "file"], [approval, "draft"]]);
-  const SECTION = new Map<string[], string>([[going, "KROKI W TOKU"], [ready, "KROKI DO ZROBIENIA BEZ ZGODY"], [files, "PLIKI NA MACU"], [approval, "KROKI WYMAGAJĄCE ZGODY PIOTRA"]]);
+  const going: string[] = [], approved: string[] = [], ready: string[] = [], approval: string[] = [], held: string[] = [], files: string[] = [], cards: string[] = [];
+  const RANK = new Map<string[], number>([[going, 1], [approved, 2], [held, 2], [ready, 5], [files, 6], [approval, 7], [cards, 1]]);
+  const KIND = new Map<string[], QueueKind>([[going, "going"], [ready, "step"], [files, "file"], [approval, "draft"], [cards, "card"]]);
+  const SECTION = new Map<string[], string>([[going, "KROKI W TOKU"], [ready, "KROKI DO ZROBIENIA BEZ ZGODY"], [files, "PLIKI NA MACU"], [approval, "KROKI WYMAGAJĄCE ZGODY PIOTRA"], [cards, "KARTKI KROKÓW PIOTRA DO UŁOŻENIA"]]);
   for (const s of free) {
     if (waitingWhole.has(s.task.id)) continue;
     for (const st of s.task.steps) {
@@ -245,14 +247,23 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
       if (st.leftAt && st.need && !retryAfterLeft(st.leftAt, signals[s.task.id], accessAt)) continue;
       // krok z kodem w projekcie Task Hub robi wątek w chmurze na zlecenie Piotra, nie bieg mostka ani automat (paczka 14, punkt 1)
       if (isAppCodeStep(st, projectOf.get(s.task.id))) continue;
-      if (st.tool === "manual") continue;
+      // paczka 79: krok Piotra robi Piotr; agent tylko układa jego kartkę, gdy brak na niej pytania (decyzja) albo jest pusta (krok po krokach agenta).
+      // Kartka zawsze na Analizie (także przy GPT: wystarczy Task Hub); klucz osobny od kroku, żeby kolejka pokazała „kartka Twojego kroku”
+      if (st.tool === "manual") {
+        if (needsOwnerCard(st)) {
+          const cc = viaGpt(cfg ? choiceOf(cfg, "analysis") : null);
+          const q = { key: `card:${st.id}`, kind: "card" as const, taskId: s.task.id, taskTitle: s.task.title, stepId: st.id, label: `Kartka kroku ${String(n).padStart(2, "0")}: ${st.title}`, line: `kartka kroku Piotra [${st.id}] „${st.title}” w zadaniu [${s.task.id}] (sekcja KARTKI KROKÓW PIOTRA DO UŁOŻENIA)`, sig: `card:${st.id}:${st.dependsOn.join(",")}` };
+          if (take(cc, 1, q)) cards.push(line);
+        }
+        continue;
+      }
       if (st.tool === "file") { add(files, line); continue; }
       // szkic nieaktualny (nowe kroki weszły przed nim) agent przygotowuje od nowa, gdy kroki przed nim są zrobione
       if (st.needsApproval) { if (!st.blocks?.some((b) => b.type === "draft" && !b.stale)) add(approval, line); } else add(ready, line);
     }
   }
   if (!opts.peek) await Promise.all([repo.markQuestionsSeen(ownerId, answered.map((q) => q.id)), repo.markChatSeen(ownerId, { ids: [...commands, ...chat].map((m) => m.id) })]);
-  const counts: WorkCounts = { chat: chat.length + commands.length, going: going.length, approved: approved.length, noSteps: noSteps.length, answered: answered.length, ready: ready.length + files.length, approval: approval.length, titles: longTitles.length };
+  const counts: WorkCounts = { chat: chat.length + commands.length, going: going.length, approved: approved.length, noSteps: noSteps.length, answered: answered.length, ready: ready.length + files.length + cards.length, approval: approval.length, titles: longTitles.length };
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const out = [
     commands.length ? COMMANDS_HEAD + "\n" + commands.map((m) => `- wiadomość [${m.id}] (${m.createdAt.slice(0, 16).replace("T", " ")} UTC): ${preview(m.text.replace(/\s+/g, " "))}`).join("\n") : "",
@@ -267,6 +278,7 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
       : "KROKI DO ZROBIENIA BEZ ZGODY (tylko czytanie i analiza: start_step, czytaj swoimi konektorami, complete_step z linkiem; fakty przez add_facts. Gdy krok ma coś wysłać albo zmienić w aplikacji zewnętrznej (wiadomość, komentarz, ticket, wydarzenie, plik w Dysku Google), nie rób tego, nawet jeśli krok nie wymaga zgody: przygotuj szkic przez set_blocks jako blok draft ze status proposed; po zatwierdzeniu przez Piotra wyśle go mostek Task Hub):\n") + ready.join("\n") : "",
     files.length ? "PLIKI NA MACU (start_step → zapisz nowy plik narzędziem Write w folderze z linii „Foldery na pliki” na końcu polecenia → tę samą treść pokaż na kartce przez set_blocks jako klocek free → complete_step z polem file = pełna ścieżka; gdy folderu nie ma na liście: leave_step z powodem „Dodaj folder <ścieżka> w Ustawieniach aplikacji Task Hub na Macu (Foldery na pliki)” i polem needFolder (kind files, ta ścieżka)):\n" + files.join("\n") : "",
     approval.length ? "KROKI WYMAGAJĄCE ZGODY PIOTRA (przygotuj gotowy szkic przez set_blocks jako blok draft ze status proposed; niczego nie wysyłaj, krok sam przejdzie do zatwierdzenia):\n" + approval.join("\n") : "",
+    cards.length ? CARD_SECTION + "\n" + cards.join("\n") : "",
     longTitles.length ? `TYTUŁY DO SKRÓCENIA (update_task z nowym title, nic więcej; ${TITLE_RULE}; pierwotny tytuł zostaje zapisany sam):\n` + longTitles.map((s) => `- zadanie [${s.task.id}] „${s.task.title}”`).join("\n") : "",
     waitingWhole.size ? `ZADANIA CZEKAJĄCE NA ODPOWIEDŹ PIOTRA (pomiń): ${[...waitingWhole].map((id) => `[${id}]`).join(", ")}` : "",
     waitingStep.size ? `KROKI CZEKAJĄCE NA ODPOWIEDŹ PIOTRA (pomiń; inne kroki tych zadań rób): ${[...waitingStep].map((id) => `[${id}]`).join(", ")}` : "",
@@ -283,7 +295,7 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   // bieg z doborem modelu: na początku listy, na czym pracuje i że reszta idzie osobnym biegiem
   const focus = opts.focus ? choices.find((c) => c.key === opts.focus) ?? null : null;
   const one = opts.item ? items.find((x) => x.key === opts.item) : null;
-  const head = opts.item && total ? `TEN BIEG ROBI JEDNĄ POZYCJĘ: ${one ? one.line : opts.item}. Obok mogą w tej samej chwili pracować inne biegi, każdy nad swoją pozycją: nie bierz się za nic innego (także za kroki, które dodasz przy rozpisaniu; zrobią je osobne biegi) i nie zmieniaj kartek innych kroków, chyba że ta pozycja tego wymaga (np. Piotr prosi o to w wiadomości).\n\n`
+  const head = opts.item && total ? `TEN BIEG ROBI JEDNĄ POZYCJĘ: ${one ? one.line : opts.item}. Obok mogą w tej samej chwili pracować inne biegi, każdy nad swoją pozycją: nie bierz się za nic innego (także za kroki, które dodasz przy rozpisaniu; zrobią je osobne biegi) i nie zmieniaj kartek innych kroków, chyba że ta pozycja tego wymaga (np. Piotr prosi o to w wiadomości). Zostaw cały swój wynik na swojej kartce: kartkę kroku Piotra, który na niego czeka, ułoży osobna pozycja, gdy skończą się wszystkie kroki przed nim.\n\n`
     : opts.focus && total ? `TEN BIEG: ${focus ? runLabel(focus.model, focus.effort) : opts.focus.replace("|", " · ")}. Rób tylko pozycje z tej listy.${skipped ? ` Pozostałe (${skipped}) zrobi osobny bieg na modelu dobranym do ich poziomu, więc ich nie szukaj i nie bierz się za nie (także za kroki, które dodasz przy rozpisaniu).` : ""}\n\n` : "";
   return { text: out ? head + firstText + out + "\n\n" + PLAIN_LANG : "Nic nie czeka na agenta.", counts, total, choices, sig: eff.map((x) => x.c.key).join(","), items: ordered };
 }
