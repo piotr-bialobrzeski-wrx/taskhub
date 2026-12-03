@@ -170,3 +170,33 @@ a { color: var(--text); }
 .now .cmp-side.after > .cmp-lbl { color: var(--hi-ink); padding-top: 12px; }
 /* w ciemnym motywie treść obecnej wersji dziedziczyła ciemny kolor tekstu żółtej kartki i znikała na ciemnym polu */
 .now .cmp-side.before > .block.srcdoc { color: var(--text); }
+
+/* paczka 80 (zadanie „Kontrast listy wyboru na kartce”): czytelny tekst na żółtej kartce i w klockach na niej, w obu motywach.
+   Zasada „na żółtym ciemny tekst” (ta sama co poprawka 1 zadania „Czytelność kartki w dark mode”): co leży wprost na żółtym, bierze --hi-ink
+   albo jego przygaszoną wersję; klocek ma własne tło, więc wraca do koloru tekstu motywu zamiast dziedziczyć ciemny kolor żółtej kartki
+   (przez to pozycje listy wyboru i wpisana odpowiedź były ciemne na ciemnym, ok. 1,5:1). */
+.now { --on-hi-sub: color-mix(in srgb, var(--hi-ink) 74%, var(--hi)); --on-hi-line: color-mix(in srgb, var(--hi-ink) 24%, transparent); }
+/* klocek z tłem karty (bez karty publikacji, która na żółtym jest przezroczysta) */
+.now .block:not(.pub), .now .cmp .block.pub.opt { color: var(--text); }
+.now:not(.handoff, .done, .blocked, .sheetc) > .stack > .q-next { color: var(--on-hi-sub); border-top-color: var(--on-hi-line); }
+.now:not(.handoff, .done, .blocked, .sheetc) > .stack > .q-next b { color: var(--hi-ink); }
+.now:not(.handoff, .done, .blocked, .sheetc) > .stack > .howto-from { color: var(--hi-ink); }
+
+/* lista wyboru: pełny kolor tekstu w każdym stanie; zaznaczenie mówi znacznik, tło i ramka wiersza, nie przygaszony tekst */
+.pick-list label { box-shadow: inset 0 0 0 1px var(--line); }
+.pick-list li.on label { background: color-mix(in srgb, var(--text) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 30%, transparent); }
+.pick-list label:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.pick-list li.on label:hover { background: color-mix(in srgb, var(--text) 12%, transparent); }
+.pick-t { color: var(--text); }
+.pick-list input[type="checkbox"] { appearance: none; -webkit-appearance: none; display: inline-grid; place-content: center; width: 18px; height: 18px; margin: 1px 0 0;
+  border: 1.5px solid var(--sub); border-radius: 5px; background: transparent; }
+.pick-list input[type="checkbox"]::before { content: ""; width: 9px; height: 5px; margin-top: -3px; border: solid var(--surface-2); border-width: 0 0 2px 2px; transform: rotate(-45deg); opacity: 0; }
+.pick-list input[type="checkbox"]:checked { background: var(--text); border-color: var(--text); }
+.pick-list input[type="checkbox"]:checked::before { opacity: 1; }
+.pick-list input[type="checkbox"]:focus-visible { outline: none; }
+.pick-list label:has(input:focus-visible) { box-shadow: inset 0 0 0 2px var(--text); }
+/* opcje zwykłego pytania: wiersz polecanej opcji odcina się od klocka ramką; pole odpowiedzi ma podpowiedź w kolorze opisu (min. 4,5:1) */
+.has-rec .opt-rec { background: color-mix(in srgb, var(--text) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent); }
+.block.q textarea::placeholder { color: var(--sub); opacity: 1; }
+.block.q textarea.in { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent); }
+.block.q textarea.in:focus { outline: none; box-shadow: inset 0 0 0 2px var(--text); }
