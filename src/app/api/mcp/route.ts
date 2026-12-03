@@ -7,7 +7,7 @@ import { createMcpHandler } from "mcp-handler";
 import { cpuLog, cpuStart } from "@/lib/cpu";
 import { z } from "zod";
 import * as repo from "@/lib/repo";
-import { companyOf, contextText, brief, scoreAll, capText, draftsText, cardText } from "@/lib/agent/context";
+import { companyOf, contextText, brief, scoreAll, capText, draftsText, cardText, cardBody, pageText } from "@/lib/agent/context";
 import { rulesText } from "@/lib/agent/context";
 import { audienceOf, WAIT_RE, waitTarget, workSummary } from "@/lib/agent/work";
 import { BRIDGE_ALIVE_MS, ago, connectorProblem, knownApp } from "@/lib/bridge";
@@ -215,7 +215,7 @@ function buildHandler(auth: repo.TokenAuth) {
     });
 
     server.registerTool("get_task", {
-      title: "Zadanie z kontekstem", description: "Pełny kontekst jednego zadania: cel, jak wpadło, kroki z faktami i linkami, zasady pracy dla projektu i narzędzi, notatki.",
+      title: "Zadanie z kontekstem", description: "Pełny kontekst jednego zadania: cel, jak wpadło, kroki z faktami i linkami, zasady pracy dla projektu i narzędzi, notatki. Długie kartki kroków są tu skrócone (dopisek „ucięto” albo lista POMINIĘTE KARTKI): całość jednego kroku daje get_step.",
       inputSchema: z.object({ taskId: z.string() }),
     }, async ({ taskId }) => {
       const [tasks, projects, companies, connections, rules, samples, factPrefs] = await Promise.all([repo.listTasks(ownerId, { all: true, full: taskId }), repo.listProjects(ownerId), repo.listCompanies(ownerId), repo.listConnections(ownerId), repo.listRules(ownerId), repo.listSamples(ownerId), repo.factPreferencesText(ownerId)]);
@@ -250,6 +250,28 @@ function buildHandler(auth: repo.TokenAuth) {
       const px = historyText(past, PAST_HEAD);
       await markRun();
       return text(ctx + (fx ? "\n" + fx : "") + (kx ? "\n" + kx : "") + (dx ? "\n" + dx : "") + (qx ? "\n" + qx : "") + (ax ? "\n" + ax : "") + (cx ? "\n" + cx : "") + (px ? "\n" + px : ""));
+    });
+
+    // paczka 81: cały jeden krok bez skrótów; get_task skraca kartki (6 tys. znaków, zrobione 3 tys., razem 12 tys.) i agent nie mógł sprawdzić długiego materiału
+    server.registerTool("get_step", {
+      title: "Cały krok", description: "Pełna treść jednego kroku bez skrótów: opis, wynik, fakty, cała kartka (wszystkie klocki numerowane jak w set_blocks) i szkic. Użyj, gdy get_task pisze przy kartce „ucięto” albo wymienia ją w POMINIĘTE KARTKI, i zawsze, gdy sprawdzasz albo oceniasz treść innego kroku (epic, story, tabela, dokument). Bardzo długi krok przychodzi w częściach po 40 tys. znaków: offset = liczba z dopisku „ciąg dalszy”; przeczytaj wszystkie części, zanim ocenisz całość.",
+      inputSchema: z.object({ stepId: z.string(), offset: z.number().int().min(0).optional() }),
+    }, async ({ stepId, offset }) => {
+      const taskId = await ownedStep(ownerId, stepId); if (!taskId) return text("Nie ma takiego kroku.");
+      const t = await repo.getTask(ownerId, taskId); const s = t?.steps.find((x) => x.id === stepId);
+      if (!t || !s) return text("Nie ma takiego kroku.");
+      const n = t.steps.indexOf(s) + 1;
+      const facts = (await repo.listFacts({ stepId })).filter((x) => !x.hidden);
+      const lines = [
+        `KROK ${String(n).padStart(2, "0")} [${s.id}] „${s.title}” w zadaniu [${t.id}] „${t.title}” | ${s.tool} | stan: ${s.status}${s.dependsOn.length ? ` | po: ${s.dependsOn.join(", ")}` : ""}${s.link ? ` | link: ${s.link}` : ""}`,
+        s.detail ? `OPIS KROKU:\n${s.detail}` : "",
+        s.output ? `WYNIK KROKU:\n${s.output}` : "",
+        facts.length ? `FAKTY KROKU:\n${facts.map((x) => `- ${x.label}: ${x.value}${x.source ? ` (${x.source.app}${x.source.url ? ", " + x.source.url : ""})` : ""}`).join("\n")}` : "",
+        s.blocks?.length ? `KARTKA KROKU (${s.blocks.length} klocków):\n${cardBody(s)}` : "KARTKA KROKU: pusta",
+        draftsText([s], { send: (x) => sends(x as Step) }),
+      ].filter(Boolean);
+      await markRun();
+      return text(pageText(lines.join("\n"), offset ?? 0));
     });
 
     // paczka 57, krok 03: wspólna pamięć rozmów między zadaniami

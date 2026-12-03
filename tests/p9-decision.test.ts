@@ -65,17 +65,17 @@ describe("kartki zrobionych kroków w get_task", () => {
     const his = step({ id: "h", title: "Analiza", tool: "claude", status: "done", blocks: [big(5000)] });
     const mine = step({ id: "m", title: "Wybierz wariant", tool: "manual", status: "done", blocks: [big(5000), q("B")] });
     const t = cardText([open, his, mine]);
-    expect(t).toContain("[ucięto po 3000 znakach; całość ma 5010]");
+    expect(t).toContain("[ucięto po 3000 znakach; całość ma 5010; get_step ze stepId „h” pokaże całą kartkę]");
     expect(t).toContain("ODPOWIEDŹ PIOTRA: B");   // 5000 + pytanie mieści się w 6000
     expect(cardText([open, his], 6000, 100).length).toBeLessThan(400);   // doneMax tnie tylko zrobione kroki Claude'a
     const huge = step({ id: "g", title: "Wybierz g", tool: "manual", status: "done", blocks: [big(7000)] });
-    expect(cardText([huge])).toContain("[ucięto po 6000 znakach; całość ma 7010]");
+    expect(cardText([huge])).toContain("[ucięto po 6000 znakach; całość ma 7010; get_step ze stepId „g” pokaże całą kartkę]");
     const mk = (id: string) => step({ id, title: "Wybierz " + id, tool: "manual", status: "done", blocks: [big(5000)] });
     const many = cardText([mk("a"), mk("b"), mk("c")]);
     expect(many).toContain("KARTKA ZROBIONEGO KROKU a");
     expect(many).toContain("KARTKA ZROBIONEGO KROKU b");
     expect(many).not.toContain("KARTKA ZROBIONEGO KROKU c");   // 2 × ~5200 mieści się w 12000, trzecia już nie
-    expect(many).toContain("(pominięto 1 kartek zrobionych kroków: limit 12000 znaków)");
+    expect(many).toContain("POMINIĘTE KARTKI ZROBIONYCH KROKÓW (limit 12000 znaków w get_task; każdą przeczytasz w całości przez get_step ze stepId):\n- c „Wybierz c”");
   });
 });
 
