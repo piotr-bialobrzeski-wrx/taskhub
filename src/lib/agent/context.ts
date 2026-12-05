@@ -165,7 +165,8 @@ export function doneCardsFor(steps: CardStep[]): CardStep[] {
   const done = steps.filter((s) => s.status === "done" && !!s.blocks?.some((b) => b.type !== "draft") && (needed.has(s.id) || (ownerCard(s) && decided(s))));
   return [...done.filter((s) => needed.has(s.id)), ...done.filter((s) => !needed.has(s.id))];
 }
-export function cardText(steps: CardStep[], max = 6000, doneMax = 3000, doneTotal = 12000): string {
+// paczka 81: treść kartki jednego kroku (klocki numerowane jak w set_blocks); get_task ją skraca, get_step daje w całości
+export function cardBody(s: Pick<Step, "blocks">): string {
   // skąd jest klocek źródłowy (aplikacja, miejsce, adres): agent odróżnia dwa tickety na kartce porównania; bez źródła nic nie dochodzi
   const src = (s?: Provenance) => (s ? ` (źródło: ${s.app}${s.ref ? " " + s.ref : ""}${s.url ? " " + s.url : ""})` : "");
   const one = (b: NonNullable<Step["blocks"]>[number], i: number): string => {
@@ -181,34 +182,40 @@ export function cardText(steps: CardStep[], max = 6000, doneMax = 3000, doneTota
       case "thread": return `${h}${src(b.source)}: ${b.messages.map((m) => `${m.author}: ${m.text}`).join(" / ")}`;
       case "mail": return `${h}${src(b.source)}: ${b.messages.map((m) => `${m.from}: ${m.text}`).join(" / ")}`;
       case "comment": return `${h}${src(b.source)}: ${b.author}: ${b.text}`;
-      case "link": return `${h}: ${b.links.map((l) => l.title ?? l.url).join("; ")}`;
+      case "link": return `${h}: ${b.links.map((l) => (l.title ? `${l.title} (${l.url})` : l.url)).join("; ")}`;
       case "media": return `${h}: ${b.items.map((m) => m.caption ?? m.name ?? m.url).join("; ")}`;
       case "changes": return `${h}: ${b.summary ?? ""} (${b.files.length} plików)`;
       case "howto": return `${h}${b.goal ? `: ${b.goal}` : ""}${b.from ? ` (z kroku ${b.from})` : ""}\n${b.items.map((x, j) => `  ${j + 1}. ${x.text}${x.where ? ` (${x.where})` : ""}${x.cmd ? ` | komenda: ${x.cmd}` : ""}${x.expect ? ` | powinno pokazać: ${x.expect}` : ""}${x.open ? ` | przycisk „${x.open.label}” ${x.open.href}` : ""}`).join("\n")}`;
       default: return h;
     }
   };
-  const out: string[] = [];
   // szkic tylko jako odnośnik (treść w SZKIC KROKU); nazwa opcji, gdy ma title
-  const body = (s: CardStep) => (s.blocks ?? []).map((b, i) => (b.type === "draft" ? `[${i}] draft${b.title?.trim() ? ` „${b.title.trim()}”` : ""} (pełna treść w SZKIC KROKU)` : one(b, i))).join("\n");
+  return (s.blocks ?? []).map((b, i) => (b.type === "draft" ? `[${i}] draft${b.title?.trim() ? ` „${b.title.trim()}”` : ""} (pełna treść w SZKIC KROKU)` : one(b, i))).join("\n");
+}
+// paczka 81: ucięta albo pominięta kartka zawsze mówi, jak przeczytać całość (agent nie mógł sprawdzić długich kartek i oddawał krok)
+const fullHint = (id: string) => `get_step ze stepId „${id}” pokaże całą kartkę`;
+export function cardText(steps: CardStep[], max = 6000, doneMax = 3000, doneTotal = 12000): string {
+  const out: string[] = [];
+  const body = cardBody;
   for (const s of steps) {
     if (s.status === "done" || !s.blocks?.length) continue;
     const b = body(s);
-    out.push(`KARTKA KROKU ${s.id} „${s.title}”:\n${b.length > max ? b.slice(0, max) + "…" : b}`);
+    out.push(`KARTKA KROKU ${s.id} „${s.title}”:\n${b.length > max ? b.slice(0, max) + `… [ucięto po ${max} znakach; całość ma ${b.length}; ${fullHint(s.id)}]` : b}`);
   }
-  let used = 0, skipped = 0;
+  let used = 0;
+  const skipped: CardStep[] = [];
   for (const s of doneCardsFor(steps)) {
     const b = body(s) + (ownerCard(s) && s.output ? `\nWYNIK (Co wybrałeś?): ${s.output}` : "");
     const cap = ownerCard(s) ? max : doneMax;
-    const cut = b.length > cap ? b.slice(0, cap) + `… [ucięto po ${cap} znakach; całość ma ${b.length}]` : b;
-    if (used + cut.length > doneTotal) { skipped++; continue; }
+    const cut = b.length > cap ? b.slice(0, cap) + `… [ucięto po ${cap} znakach; całość ma ${b.length}; ${fullHint(s.id)}]` : b;
+    if (used + cut.length > doneTotal) { skipped.push(s); continue; }
     used += cut.length;
     const who = ownerCard(s)
       ? "(zrobiony krok Piotra: ODPOWIEDŹ PIOTRA i WYNIK to jego decyzja; tej kartki nie zmieniaj przez set_blocks, stosuj ją w krokach po nim)"
       : "(Twój zrobiony krok, do wglądu; kartkę uzupełnij przez set_blocks tylko na prośbę Piotra; materiał dla kroku Piotra przenieś wg zasad)";
     out.push(`KARTKA ZROBIONEGO KROKU ${s.id} „${s.title}” ${who}:\n${cut}`);
   }
-  if (skipped) out.push(`(pominięto ${skipped} kartek zrobionych kroków: limit ${doneTotal} znaków)`);
+  if (skipped.length) out.push(`POMINIĘTE KARTKI ZROBIONYCH KROKÓW (limit ${doneTotal} znaków w get_task; każdą przeczytasz w całości przez get_step ze stepId):\n${skipped.map((s) => `- ${s.id} „${s.title}”`).join("\n")}`);
   return out.join("\n");
 }
 
@@ -265,4 +272,18 @@ export function draftsText(steps: DraftStep[], opts: { send?: (s: DraftStep) => 
     });
   }
   return out.join("\n");
+}
+
+// paczka 81: get_step, czyli cały jeden krok bez skrótów (opis, wynik, fakty, kartka, szkic), po kawałkach, gdy jest bardzo długi.
+// Kawałek do STEP_PAGE znaków: poniżej progu, od którego Claude Code odkłada wynik narzędzia do pliku; dalszy ciąg przez offset.
+export const STEP_PAGE = 40_000;
+export function pageText(full: string, offset = 0, page = STEP_PAGE, again = "get_step"): string {
+  if (full.length <= page && offset <= 0) return full;
+  const from = Math.max(0, Math.min(offset, full.length));
+  // koniec kawałka na końcu linii, gdy jest blisko (nie tnie słowa w pół)
+  let to = Math.min(full.length, from + page);
+  if (to < full.length) { const nl = full.lastIndexOf("\n", to); if (nl > from + page * 0.8) to = nl + 1; }
+  const head = `[część: znaki ${from}–${to} z ${full.length}]`;
+  const tail = to < full.length ? `\n[ciąg dalszy: ${again} z offset = ${to}; przeczytaj wszystkie części, zanim ocenisz całość]` : "\n[koniec]";
+  return `${head}\n${full.slice(from, to)}${tail}`;
 }
