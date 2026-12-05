@@ -175,7 +175,7 @@ a { color: var(--text); }
    Zasada „na żółtym ciemny tekst” (ta sama co poprawka 1 zadania „Czytelność kartki w dark mode”): co leży wprost na żółtym, bierze --hi-ink
    albo jego przygaszoną wersję; klocek ma własne tło, więc wraca do koloru tekstu motywu zamiast dziedziczyć ciemny kolor żółtej kartki
    (przez to pozycje listy wyboru i wpisana odpowiedź były ciemne na ciemnym, ok. 1,5:1). */
-.now { --on-hi-sub: color-mix(in srgb, var(--hi-ink) 74%, var(--hi)); --on-hi-line: color-mix(in srgb, var(--hi-ink) 24%, transparent); }
+.now { --on-hi-line: color-mix(in srgb, var(--hi-ink) 24%, transparent); }
 /* klocek z tłem karty (bez karty publikacji, która na żółtym jest przezroczysta) */
 .now .block:not(.pub), .now .cmp .block.pub.opt { color: var(--text); }
 .now:not(.handoff, .done, .blocked, .sheetc) > .stack > .q-next { color: var(--on-hi-sub); border-top-color: var(--on-hi-line); }
@@ -200,3 +200,50 @@ a { color: var(--text); }
 .block.q textarea::placeholder { color: var(--sub); opacity: 1; }
 .block.q textarea.in { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 28%, transparent); }
 .block.q textarea.in:focus { outline: none; box-shadow: inset 0 0 0 2px var(--text); }
+
+/* paczka 80, punkt 2 (zadanie „Czytelność kartki w dark mode”, decyzja A: poprawki 1-2 i 4-9, żółta karta zostaje).
+   Wszystko przez tokeny: --on-hi-* = tekst i krawędzie na żółtym (te same w obu motywach), --card-edge / --inset / --chip-ink = karty i chipy
+   w ciemnym motywie, --text w ciemnym przygaszony do ok. 11:1 na karcie (było 13,4:1, litery „świeciły”). */
+:root { --card-edge: transparent; --inset: var(--surface); --chip-ink: #4F5563; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --text: #DADDE3; --card-edge: #4A505C; --inset: #2B2F37; --chip-ink: #C0C5CF; }
+}
+/* tekst na żółtym: przygaszony #4A4535 (6,9:1), krawędź przycisku min. 3:1; ten sam zestaw dla etykiety drugiego pytania (punkt 1 paczki) */
+.now { --on-hi-sub: #4A4535; --on-hi-edge: color-mix(in srgb, var(--hi-ink) 55%, var(--hi)); }
+
+/* poprawki 1, 2, 9: karta szkicu leży wprost na żółtym (przezroczysta), więc jej nagłówek, linia „Tytuł”, etykiety pól i przyciski biorą tokeny
+   tekstu na żółtym, nie tokeny motywu (w ciemnym było jasne na żółtym, 1,2-2,1:1). Pola z własnym tłem (edytor, wiadomość, notatka, karty opcji) bez zmian. */
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-h,
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-dest,
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-edit > .sub,
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-edit > .facts dt { color: var(--on-hi-sub); }
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-h b,
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-edit > .sub,
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-edit > .facts dd { color: var(--hi-ink); }
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-h .btn,
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .actions .btn:not(.primary),
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .actions > a.btn { background: transparent; color: var(--hi-ink); box-shadow: inset 0 0 0 1.5px var(--on-hi-edge); }
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-h .btn:hover,
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .actions .btn:not(.primary):hover { background: color-mix(in srgb, var(--hi-ink) 8%, transparent); }
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .pub-h .tool-dot { box-shadow: 0 0 0 1px var(--hi-ink); }
+.now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .actions .working { color: var(--hi-ink); }
+/* fokus klawiatury na żółtym: ciemna obwódka zamiast koloru motywu (jasny pierścień ginął na żółtym) */
+.now:not(.handoff, .done, .blocked, .sheetc) :focus-visible { outline-color: var(--hi-ink); }
+.now:not(.handoff, .done, .blocked, .sheetc) .block:not(.pub) :focus-visible,
+.now:not(.handoff, .done, .blocked, .sheetc) .cmp .block.pub.opt :focus-visible,
+.now:not(.handoff, .done, .blocked, .sheetc) .note :focus-visible { outline-color: var(--text); }
+@media (max-width: 860px) { .now:not(.handoff, .done, .blocked, .sheetc) .block.pub:not(.opt) > .actions { background: var(--hi); } }
+
+/* poprawka 4: chip źródła pod faktem jaśniejszy i większy (ciemny 6,5:1, było 4,0:1; 12 px, było 11) */
+.facts .src, .facts .src.chip { font-size: 12px; color: var(--chip-ink); }
+/* poprawka 5: karty odcinają się od tła ramką 1 px (ciemny 2,3:1), klocek w klocku jaśniejszy od karty, nie ciemniejszy */
+.block:not(.pub), .now .cmp .block.pub.opt { box-shadow: inset 0 0 0 1px var(--card-edge); }
+.block .msg:not(.mine) { background: var(--inset); }
+/* poprawka 6: drobny tekst pomocniczy co najmniej 12 px; etykieta sekcji („Skąd”) bez wersalików i rozstrzelenia */
+.lbl { font-size: 12px; letter-spacing: 0; text-transform: none; }
+.lbl .n { font-size: 12px; }
+.n-num { font-size: 12px; }
+.msg .who { font-size: 12px; }
+details.edit > summary { font-size: 12.5px; }
+/* poprawka 7: wiadomość ze źródła (komentarz, wątek, mail) zachowuje listy i akapity, wiersz do ok. 70 znaków */
+.kctx .msg > p, .kctx .msg > .md { max-width: 70ch; }

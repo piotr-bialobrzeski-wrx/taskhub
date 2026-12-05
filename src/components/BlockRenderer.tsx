@@ -57,6 +57,9 @@ export function SourceDoc({ b, href, hide }: { b: Extract<Block, { type: "free" 
     </div>
   );
 }
+// paczka 80, punkt 2 (poprawka 7 zadania „Czytelność kartki w dark mode”): wiadomość ze źródła (komentarz, wątek, mail) z listami albo
+// formatowaniem pokazuje je jako listy i akapity, zamiast ściany tekstu z myślnikami; zwykły tekst zostaje akapitem z zachowanymi enterami
+const MsgText = ({ text }: { text: string }) => (hasMarkdown(text) ? <Markdown text={text} /> : <p>{text}</p>);
 const SHOW_LAST = 3;   // długi wątek: ostatnie wiadomości od razu, wcześniejsze po rozwinięciu
 
 // chip źródła: jedna linia, długie miejsce (ścieżka pliku, nazwa kanału) ucina się wielokropkiem, pełna treść w dymku
@@ -103,7 +106,7 @@ export function BlockView({ b, form, index, links: L }: { b: Block; form?: Block
       return <div className="block kctx">{b.title ? <SrcHead title={b.title} /> : null}<Facts facts={b.facts} /></div>;
     case "thread": {
       const n = b.messages.length, older = b.messages.slice(0, Math.max(0, n - SHOW_LAST)), last = b.messages.slice(-SHOW_LAST);
-      const bubble = (m: (typeof b.messages)[number], i: number) => <div key={i} className={"msg" + (m.mine ? " mine" : "")}><div className="who"><b>{m.author}</b>{m.at ? <span>{m.at}</span> : null}</div><p>{m.text}</p></div>;
+      const bubble = (m: (typeof b.messages)[number], i: number) => <div key={i} className={"msg" + (m.mine ? " mine" : "")}><div className="who"><b>{m.author}</b>{m.at ? <span>{m.at}</span> : null}</div><MsgText text={m.text} /></div>;
       return (
         <div className="block kctx">
           <SrcHead hide={hide} s={b.source} title={b.title} meta={`${n} ${plural(n, "wiadomość", "wiadomości", "wiadomości")}`} />
@@ -120,7 +123,7 @@ export function BlockView({ b, form, index, links: L }: { b: Block; form?: Block
         <div key={i} className={"msg mail" + (m.mine ? " mine" : "") + (old ? " old" : "")}>
           <div className="env"><span>Od</span><b>{m.from}</b>{m.to ? <><span>Do</span><b>{m.to}</b></> : null}{m.at ? <><span>Kiedy</span><b>{m.at}</b></> : null}</div>
           {m.subject ? <h5>{m.subject}</h5> : null}
-          <p>{m.text}</p>
+          <MsgText text={m.text} />
         </div>
       );
       return (
@@ -137,7 +140,7 @@ export function BlockView({ b, form, index, links: L }: { b: Block; form?: Block
       return (
         <div className="block kctx">
           <SrcHead hide={hide} s={b.source} title={b.source?.ref ? undefined : "Komentarz"} />
-          <div className="thread"><div className="msg"><div className="who"><b>{b.author}</b>{b.at ? <span>{b.at}</span> : null}</div><p>{b.text}</p></div></div>
+          <div className="thread"><div className="msg"><div className="who"><b>{b.author}</b>{b.at ? <span>{b.at}</span> : null}</div><MsgText text={b.text} /></div></div>
         </div>
       );
     case "table":
