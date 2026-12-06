@@ -118,7 +118,7 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
   const nowTwo = now ? (
     <span className="q-ind-two">
       {where}
-      <span className="q-ind-sub"><span className="q-ind-w">Claude {now.what}</span>{min !== null && min >= 1 ? <span className="q-ind-m">· {min} min</span> : null}</span>
+      <span className="q-ind-sub"><span className="q-ind-w">{now.who ?? "Claude"} {now.what}</span>{min !== null && min >= 1 ? <span className="q-ind-m">· {min} min</span> : null}</span>
     </span>
   ) : null;
   const body = (
@@ -168,7 +168,7 @@ export function QueuePanel({ queue, taskId = null, onToast, onStop, events = [],
   if (head) return (
     <div ref={box} className="q-head" onPointerDown={(e) => e.stopPropagation()}>
       <button type="button" className={"q-hbtn" + (open ? " on" : "") + (now ? " live" : "")} aria-expanded={open}
-        title={(now ? `Claude ${now.what}${here ? " w tym zadaniu" : ` w zadaniu „${now.taskTitle}”`}. ` : "") + (open ? "Zwiń kolejkę Claude" : "Pokaż kolejkę Claude")} onClick={toggle}>
+        title={(now ? `${now.who ?? "Claude"} ${now.what}${here ? " w tym zadaniu" : ` w zadaniu „${now.taskTitle}”`}. ` : "") + (open ? "Zwiń kolejkę Claude" : "Pokaż kolejkę Claude")} onClick={toggle}>
         {now ? <span className="dots" aria-hidden="true"><i /><i /><i /></span> : null}
         <span className="q-hbtn-t">Kolejka</span>
         {moreChip}
@@ -218,7 +218,7 @@ function WorkRow({ x, taskId, onGo, onStop }: { x: QueueNow; taskId: string | nu
       <span className="dots" aria-hidden="true"><i /><i /><i /></span>
       <span className="q-ind-two">
         {x.taskId && !here ? <a className="q-ind-a" href={hrefOf(x) ?? undefined} onClick={(e) => { e.preventDefault(); onGo(x); }}>{x.taskTitle}</a> : <b>{here ? "W tym zadaniu" : x.taskTitle}</b>}
-        <span className="q-ind-sub"><span className="q-ind-w">{x.label ? `${x.label} · ` : ""}Claude {x.what}</span>{min !== null && min >= 1 ? <span className="q-ind-m">· {min} min</span> : null}</span>
+        <span className="q-ind-sub"><span className="q-ind-w">{x.label ? `${x.label} · ` : ""}{x.who ?? "Claude"} {x.what}</span>{min !== null && min >= 1 ? <span className="q-ind-m">· {min} min</span> : null}</span>
       </span>
       {x.stoppable && x.runId && onStop ? <button type="button" className="btn ico q-stop" disabled={stopping} aria-label="Zatrzymaj" title="Przerywa tylko tę pracę. Inne biegi pracują dalej; ta rzecz wróci za 10 minut albo od razu, gdy napiszesz."
         onClick={async () => { setStopping(true); try { await onStop(x.runId!); } finally { setStopping(false); } }}><Icon k="stop" size={12} sw={1.6} /></button> : null}
@@ -240,11 +240,11 @@ export function StepQueueStatus({ queue, stepId, taskId, onNext, onStop }: {
   if (mine) return (
     <div className="fb glass work on step-st">
       <div className="wk-h">
-        <span className="dots" aria-hidden="true"><i /><i /><i /></span><span className="wk-t">Claude pracuje nad tym krokiem</span>{min !== null && min >= 1 ? <span className="act-m">{min} min</span> : null}
+        <span className="dots" aria-hidden="true"><i /><i /><i /></span><span className="wk-t">{now!.who ?? "Claude"} pracuje nad tym krokiem</span>{min !== null && min >= 1 ? <span className="act-m">{min} min</span> : null}
         {now!.stoppable && now!.runId && onStop ? <button className="btn sm ico" type="button" disabled={busy} title="Przerywa bieżącą pracę Claude na Macu. Wróci za 10 minut albo od razu, gdy napiszesz."
           onClick={() => act(() => onStop(now!.runId!))}><Icon k="stop" size={12} sw={1.6} />{busy ? "Zatrzymuję…" : "Zatrzymaj"}</button> : null}
       </div>
-      <div className="wk-now">Teraz: Claude {now!.what}</div>
+      <div className="wk-now">Teraz: {now!.who ?? "Claude"} {now!.what}</div>
     </div>
   );
   if (st?.kind !== "wait") return null;
@@ -253,7 +253,7 @@ export function StepQueueStatus({ queue, stepId, taskId, onNext, onStop }: {
     <div className="fb glass work wait step-st">
       <div className="wk-h"><span className="dots still" aria-hidden="true"><i /><i /><i /></span><span className="wk-t">Ten krok czeka w kolejce: {st.pos}. z {st.of}</span></div>
       <div className="wk-line">{now
-        ? now.taskId && now.taskId !== taskId ? <>Claude kończy zadanie <a href={hrefOf(now) ?? undefined}>„{now.taskTitle}”</a></> : <>Claude kończy {now.label ? now.label.replace(/^Krok/, "krok") : "inną pracę w tym zadaniu"}</>
+        ? now.taskId && now.taskId !== taskId ? <>{now.who ?? "Claude"} kończy zadanie <a href={hrefOf(now) ?? undefined}>„{now.taskTitle}”</a></> : <>{now.who ?? "Claude"} kończy {now.label ? now.label.replace(/^Krok/, "krok") : "inną pracę w tym zadaniu"}</>
         : i ? "Claude weźmie go po wcześniejszych pozycjach." : "Claude weźmie go jako następny."}</div>
       {i > 0 && onNext ? (
         <div className="ans-row"><button className="btn sm" type="button" disabled={busy} title="Przesuwa na pierwsze miejsce, po bieżącej pracy" onClick={() => act(() => onNext(st.key))}>Następne</button></div>

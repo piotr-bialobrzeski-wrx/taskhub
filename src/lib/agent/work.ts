@@ -337,10 +337,10 @@ export const PLAIN_LANG = "JAK PISAĆ DO PIOTRA (kartka kroku, summary, powód o
 // paczka 31 (wariant A „Jedna pigułka”): bieżącą pracę pokazuje tylko pigułka na dole, więc now niesie też to, co Claude robi (what),
 // i bieg do „Zatrzymaj” (runId, stoppable); kolejka nie powtarza bieżącej pozycji (krok biegu, a bez kroku rozpisanie i tytuł jego zadania)
 export type QueueEntry = { key: string; kind: string; taskId: string; taskTitle: string; stepId: string | null; label: string };
-export type QueueNow = { taskId: string | null; stepId?: string | null; taskTitle: string; label: string | null; since: string; what: string; runId: string | null; stoppable: boolean };
+export type QueueNow = { taskId: string | null; stepId?: string | null; taskTitle: string; label: string | null; since: string; what: string; runId: string | null; stoppable: boolean; who?: string };
 // working (paczka 75): wszystko, co pracuje teraz (kilka biegów naraz), od najstarszego; now = bieg ważny dla tego miejsca (albo pierwszy)
 export type AgentQueue = { now: QueueNow | null; working?: QueueNow[]; items: QueueEntry[] };
-export type QueueRun = { taskId: string | null; stepId: string | null; since: string; kind?: string; text?: string; runId?: string; stoppable?: boolean; item?: string | null };
+export type QueueRun = { taskId: string | null; stepId: string | null; since: string; kind?: string; text?: string; runId?: string; stoppable?: boolean; item?: string | null; who?: string };
 // czy pozycja kolejki to praca, którą bieg właśnie robi
 export const isRunItem = (x: { key: string; stepId: string | null }, run: QueueRun | null) =>
   !!run && ((!!run.item && x.key === run.item) || (run.stepId ? x.stepId === run.stepId && x.key === `step:${run.stepId}` : !!run.taskId && (x.key === `task:${run.taskId}` || x.key === `title:${run.taskId}`)));
@@ -355,7 +355,7 @@ export async function agentQueue(ownerId: string, runs: QueueRun | null | (Queue
     const sIdx = t && run.stepId ? t.steps.findIndex((s) => s.id === run.stepId) : -1;
     const what = run.kind === "send" ? "wysyła" : t && !t.steps.length ? "rozpisuje kroki" : nowText({ text: run.text ?? "pracuje" }, sIdx >= 0 ? sIdx + 1 : null);
     return { taskId: run.taskId, stepId: run.stepId ?? null, taskTitle: t?.title ?? (run.kind === "send" ? "Wysyłka" : run.item === CANVAS_KEY ? "Główna kanwa" : "Praca w tle"), label: sIdx >= 0 ? `Krok ${String(sIdx + 1).padStart(2, "0")}: ${t!.steps[sIdx].title}` : null, since: run.since,
-      what, runId: run.runId ?? null, stoppable: !!run.stoppable && run.kind !== "send" };
+      what, runId: run.runId ?? null, stoppable: !!run.stoppable && run.kind !== "send", who: run.who ?? "Claude" };
   };
   const working = list.map(nowOf);
   const items = (w.items ?? []).filter((x) => !list.some((r) => isRunItem(x, r)))
