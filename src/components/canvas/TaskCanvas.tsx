@@ -8,7 +8,7 @@ import { Icon, LookTag, Lvl, TS_LABEL, ToolChip, plural, type GroupVM, type Step
 import { waiting, type Queue } from "@/lib/auto";
 import { GroupBar, layoutSnapshot, useUndoLayout } from "./Board";
 import { AddButton, AgentPill, BackPill, MakePill, ViewPill, useFitBar, useView } from "./pills";
-import type { CodexState, Runner } from "@/lib/agent/runner";
+import type { AgentBar } from "@/lib/agent/runner";
 import { SearchPill } from "./SearchPill";
 import type { SearchItem } from "@/lib/search-core";
 import { AgentFeed, Dock, MoreMenu, Namer, TileMenu, Toast, useToast } from "./widgets";
@@ -27,7 +27,7 @@ export type TaskCanvasProps = {
   queue: Queue | null;                     // wiadomości Piotra bez odpowiedzi: kto je weźmie i kiedy (karta nad dokiem, historia rozmowy)
   steps: (StepTile & { toolName: string })[];
   groups: GroupVM[]; index: SearchItem[];
-  aiOn: boolean; agent: Runner; codex?: CodexState; feed: FeedItem[];
+  aiOn: boolean; agents: AgentBar; feed: FeedItem[];
   agentQueue: AgentQueue;                  // kolejka agenta: wskaźnik w lewym dolnym rogu (paczka 18)
   work: WorkBubble | null;                 // dymek pracy nad polem czatu: Claude pracuje nad tym zadaniem albo wysłana wiadomość czeka
   focus: string | null;
@@ -142,7 +142,7 @@ export function TaskCanvas(p: TaskCanvasProps) {
               <span className="n-top"><span className="n-num">{pad(s.idx)}</span><ToolChip tool={s.tool} label={s.toolName} /><LookTag look={s.look} /></span>
               <span className="n-title">{s.title}</span>
               {/* dolna linia: praca na żywo → co Claude zrobił w tym biegu → dokąd poszło → plan; kropka = zmienione, jeszcze nieotwarte */}
-              <span className="n-meta">{s.activity ? <Activity text={s.activity.text} detail={s.activity.detail} since={s.activity.since} />
+              <span className="n-meta">{s.activity ? <Activity text={s.activity.text} detail={s.activity.detail} since={s.activity.since} who={s.activity.who} />
                 : s.touched ? <span className="act" title={s.touched}><span className="act-t">{s.touched}</span></span>
                 : s.destHref ? <a className="n-dest" href={s.destHref} target="_blank" rel="noopener" title={s.destHref} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>{s.meta}</a>
                 : s.meta}</span>
@@ -153,7 +153,7 @@ export function TaskCanvas(p: TaskCanvasProps) {
               {/* nagłówek: priorytet i jedna plakietka stanu; wiadomości czekające idą do linii na dole, żeby nic nie wychodziło poza kafelek */}
               <span className="n-top"><Lvl base={t.base} eff={t.eff} why={t.why} /><span className="st" style={{ marginLeft: "auto", background: "color-mix(in srgb, var(--text) 14%, transparent)", color: "var(--text)" }}>{TS_LABEL[t.state]}</span></span>
               <span className="n-title" style={{ WebkitLineClamp: 3 }}>{t.title}</span>
-              <span className="n-meta">{t.activity ? <Activity text={t.activity.text} detail={null} since={t.activity.since} who="Claude" />
+              <span className="n-meta">{t.activity ? <Activity text={t.activity.text} detail={null} since={t.activity.since} who={t.activity.who ?? "Claude"} />
                 : t.pending ? <span title="Twoje wiadomości czekają na odpowiedź agenta">{waiting(t.pending)} · {t.progress.done}/{t.progress.all} kroków</span>
                 : `${t.progress.done}/${t.progress.all} kroków · ${t.estText}`}</span>
             </>) }}
@@ -189,7 +189,7 @@ export function TaskCanvas(p: TaskCanvasProps) {
         <span className="sp" />
         {view === "canvas" ? <AddButton tileLabel={after ? "Dodaj krok po zaznaczonym" : "Dodaj krok"} groupLabel={n ? "Zgrupuj zaznaczone" : "Dodaj grupę"} onTile={() => setNamer("tile")} onGroup={() => setNamer("group")} /> : null}
         <SearchPill index={p.index} screen="task" here={t.id} onPick={onPick} />
-        <AgentPill agent={p.agent} codex={p.codex} aiOn={p.aiOn} />
+        <AgentPill agents={p.agents} aiOn={p.aiOn} />
       </div>
 
       {p.runbar ? <div className="runbar glass">{p.runbar}{p.runAction ? <button className="btn" type="button" onClick={() => runAct(p.runAction!.anchor)}>{p.runAction.label}</button> : null}</div> : null}

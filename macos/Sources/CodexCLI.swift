@@ -58,7 +58,8 @@ enum CodexCLI {
     struct Plan { var args: [String]; var env: [String: String] }
 
     // argumenty biegu pracy; prompt idzie jako ostatni argument (kilkanaście KB, daleko od limitu systemu)
-    static func work(prompt: String, mcp: String, token: String, model: String, effort: String, disabled: [String]) throws -> Plan {
+    // local (paczka 84): agent lokalny = ten sam Codex z modelem z Ollamy (--oss), bez internetu i bez wyszukiwarki
+    static func work(prompt: String, mcp: String, token: String, model: String, effort: String, disabled: [String], local: Bool = false) throws -> Plan {
         guard let u = URL(string: mcp), u.scheme == "https" || Store.isLocalHost(u.host) else { throw PolicyError("Task Hub podał zły adres konektora dla Codex") }
         guard token.count >= 16 else { throw PolicyError("Task Hub nie podał tokenu biegu dla Codex") }
         let safe = "^[A-Za-z0-9._-]{1,64}$"
@@ -68,12 +69,28 @@ enum CodexCLI {
         var args = ["exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-C", Store.workDir.path,
                     "-c", "mcp_servers=\(server)",
                     "-c", "approval_policy=\"never\"",
-                    "-c", "tools.web_search=true",
+                    "-c", "tools.web_search=\(local ? "false" : "true")",
                     "-c", "features.shell_tool=false"]
-        if model.range(of: safe, options: .regularExpression) != nil { args += ["-m", model] }
+        if local { args.append("--oss") }
+        // nazwa modelu z Ollamy ma dwukropek (gpt-oss:20b)
+        if model.range(of: local ? "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$" : safe, options: .regularExpression) != nil { args += ["-m", model] }
         if ["low", "medium", "high"].contains(effort) { args += ["-c", "model_reasoning_effort=\(toml(effort))"] }
         args.append(prompt)
         return Plan(args: args, env: env(token: token))
+    }
+
+    // paczka 84: agent lokalny. Ollama zainstalowana i działa (`ollama list` łączy się z serwerem Ollamy i kończy kodem 0) i ma ten model.
+    // Przez wiersz poleceń, nie przez http://localhost, żeby nie ruszać ustawień bezpieczeństwa sieci aplikacji
+    static func ollamaCandidates() -> [String] {
+        ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama"]
+    }
+    static func ollamaState() async -> (ready: Bool, note: String, models: [String]) {
+        guard let bin = ollamaCandidates().first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return (false, "nie ma Ollamy na tym Macu", []) }
+        let runner = ProcessRunner(bin: bin, args: ["list"], cwd: Store.workDir.path, env: env(), maxSeconds: 15, stallSeconds: 15, json: false, maxText: 8000, mergeErr: true)
+        let r = await runner.run { _ in }
+        guard r.ok else { return (false, "Ollama nie działa (otwórz aplikację Ollama)", []) }
+        let models = r.text.split(separator: "\n").dropFirst().compactMap { $0.split(separator: " ").first.map(String.init) }.filter { !$0.isEmpty }
+        return models.isEmpty ? (false, "Ollama nie ma modelu (w Terminalu: ollama pull gpt-oss:20b)", []) : (true, "Ollama gotowa: " + models.prefix(3).joined(separator: ", "), models)
     }
 
     // etykieta wywołania narzędzia dla podglądu postępu w Task Hub: „add_steps: abc”

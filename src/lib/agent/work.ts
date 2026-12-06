@@ -4,7 +4,8 @@ import { isAppCodeStep, needsOwnerCard, type Step, type Task } from "@/lib/schem
 import { brief, scoreAll } from "./context";
 import { approvalValid, draftOf, isPromptDraft, isSendable, type Draft } from "./approval";
 import { choiceOf, modelConfig, runLabel, stepChoice, type Choice } from "./models";
-import { GPT_PREFIX, codexStateOf, gptCanStep, gptChoice, gptModelOf, runnerOf } from "./runner";
+import { GPT_PREFIX, LOCAL_PREFIX, agentReady, agentsOf, choiceFor, doerOf, wantedAgent } from "./runner";
+import { AGENT_LABELS, type AgentKey } from "@/lib/schema";
 import { CANVAS_KEY } from "@/lib/feed";
 import { nowText } from "@/lib/live";
 // list_work pokazuje początek wiadomości; całość (do 50 tys. znaków) jest w get_task
@@ -70,11 +71,13 @@ export function retryAfterLeft(leftAt: string, signalAt: string | null | undefin
 }
 // kolejka agenta (paczka 18): każda pozycja listy pracy z kluczem; Piotr ustawia kolejność w panelu w lewym dolnym rogu (ustawienie queueOrder),
 // a lista pracy daje te pozycje na początek, w jego kolejności (sekcja NAJPIERW), i od nich bieg bierze model
-export type QueueKind = "chat" | "going" | "breakdown" | "answer" | "step" | "file" | "draft" | "title" | "card";
+// paczka 84: sprawdzenie pracy drugiego agenta na życzenie Piotra
+export const CHECK_SECTION = "KROKI DO SPRAWDZENIA (Piotr chce, żeby pracę innego agenta sprawdził ten bieg: get_step i get_task, oceń wynik albo szkic względem celu zadania, kartki i zasad; niczego w kroku nie zmieniaj, nie pisz kartki od nowa i nie zamykaj kroku; na koniec check_step z ok = true, gdy nie ma uwag, albo ok = false i notes = krótka lista konkretnych uwag do poprawy; poprawkę zleci Piotr):";
+export type QueueKind = "chat" | "going" | "breakdown" | "answer" | "step" | "file" | "draft" | "title" | "card" | "check";
 // lockStep (paczka 75): krok, który bieg tej pozycji blokuje (null = całe zadanie: rozpisanie, wiadomość do zadania, tytuł); sig: odcisk treści pozycji
 // (aplikacja na Macu nie bierze od razu drugi raz pozycji, która po udanym biegu wygląda tak samo)
 export type QueueItem = { key: string; kind: QueueKind; taskId: string; taskTitle: string; stepId: string | null; label: string; rank: number; line: string; taken: boolean; choice: Choice | null; lockStep: string | null; sig: string };
-export const QUEUE_KINDS: Record<QueueKind, string> = { chat: "odpowiedź na Twoją wiadomość", going: "krok w toku", breakdown: "rozpisanie na kroki", answer: "Twoja odpowiedź na pytanie", step: "krok do zrobienia", file: "plik na Macu", draft: "szkic do zatwierdzenia", title: "skrócenie tytułu", card: "kartka Twojego kroku" };
+export const QUEUE_KINDS: Record<QueueKind, string> = { chat: "odpowiedź na Twoją wiadomość", going: "krok w toku", breakdown: "rozpisanie na kroki", answer: "Twoja odpowiedź na pytanie", step: "krok do zrobienia", file: "plik na Macu", draft: "szkic do zatwierdzenia", title: "skrócenie tytułu", card: "kartka Twojego kroku", check: "sprawdzenie pracy drugiego agenta" };
 export const queueOrderOf = (settings: Record<string, unknown>): string[] => (Array.isArray(settings.queueOrder) ? settings.queueOrder.filter((x): x is string => typeof x === "string") : []);
 // kolejność kolejki: najpierw pozycje ustawione przez Piotra (w jego kolejności), potem reszta tak, jak bierze ją agent (sekcje listy po kolei)
 export function orderQueue<T extends Pick<QueueItem, "key" | "rank">>(items: T[], order: string[]): T[] {
@@ -128,20 +131,16 @@ async function sendSummary(ownerId: string, stepId: string | undefined): Promise
   return { text: `SZKIC DO WYSŁANIA W TYM BIEGU (get_task tego zadania, wyślij dokładnie treść z sekcji „SZKIC KROKU ${st.id}”, bez zmian, tam, gdzie wskazuje „dokąd”, w formacie z linii „formatowanie”, raz; potem complete_step z linkiem; przy jakiejkolwiek wątpliwości leave_step z powodem i nic nie wysyłaj):\n- krok [${st.id}] „${st.title}” (${st.tool}) w zadaniu [${t.id}] „${t.title}”`, counts, total: 1 };
 }
 
-// przełącznik Claude/GPT (paczka 40): praca idzie do Codex tylko, gdy Piotr wybrał GPT, a mostek, który odezwał się w ostatnich 2 minutach,
-// zgłasza Codex gotowy (zainstalowany i zalogowany). Inaczej wszystko robi Claude, jak dotąd
-const GPT_ALIVE_MS = 120_000;
-export async function gptRouting(ownerId: string, settings: Record<string, unknown>): Promise<boolean> {
-  if (runnerOf(settings) !== "gpt") return false;
-  return codexStateOf(await repo.bridgeMeta(ownerId, GPT_ALIVE_MS)) === "ready";
-}
+// paczka 84: mostek, który odezwał się w ostatnich 2 minutach, mówi, czy Codex (GPT) i Ollama (lokalny) są gotowe
+const AGENT_ALIVE_MS = 120_000;
 
 // peek: tylko policz, nie oznaczaj odpowiedzi Piotra jako odczytanych (mostek zagląda tu co kilkanaście sekund)
 // focus: bieg pracy mostka z doborem modelu widzi tylko swoją grupę („model|wysiłek”); resztę zrobi osobny bieg na modelu dobranym do niej
 // tasks: zadania już wczytane przez wołającego (bez kosza), żeby strona i puls mostka nie czytały całej bazy drugi raz
-// gpt: czy praca, którą zrobi Codex, idzie do osobnej grupy (bez podania: z ustawień i stanu Codex na Macu; bieg GPT zawsze)
+// paczka 84: każda pozycja ma agenta (prośba kroku albo zadania, inaczej Claude); pozycja agenta wyłączonego albo niegotowego na Macu
+// nie wchodzi do kolejki, a GPT i lokalny pracują tylko w biegu pracy mostka (konektor i automat w chmurze to zawsze Claude)
 // item (paczka 75): bieg jednej pozycji kolejki widzi tylko ją; resztę robią inne biegi, czasem w tej samej chwili
-export async function workSummary(ownerId: string, opts: { peek?: boolean; audience?: WorkAudience; stepId?: string; focus?: string | null; item?: string | null; tasks?: Task[]; gpt?: boolean } = {}): Promise<WorkSummary> {
+export async function workSummary(ownerId: string, opts: { peek?: boolean; audience?: WorkAudience; stepId?: string; focus?: string | null; item?: string | null; tasks?: Task[] } = {}): Promise<WorkSummary> {
   const audience = opts.audience ?? "bridge-v1";
   if (audience === "send") return sendSummary(ownerId, opts.stepId);
   const sends = audience === "bridge-v1";   // tylko stary mostek wysyła z listy pracy; reszta nie widzi zatwierdzonych szkiców
@@ -149,10 +148,17 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   const canvasChat = audience === "bridge-v1" ? [] : await repo.listUnseenCanvasChat(ownerId);
   // dobór modelu: każda pozycja listy dostaje grupę (model i wysiłek z poziomu kroku); bez konfiguracji wszystko w jednej, pustej grupie
   const cfg = modelConfig(settings);
-  const gpt = audience === "work" && (opts.gpt ?? (!!opts.focus?.startsWith(GPT_PREFIX) || (await gptRouting(ownerId, settings))));
-  const gptModel = gptModelOf(settings);
-  // pozycja, którą zrobi Codex: ta sama grupa wysiłku, ale osobny bieg (model z prefiksem „gpt:”)
-  const viaGpt = (c: Choice | null): Choice | null => (gpt ? gptChoice(c, gptModel) : c);
+  const on = agentsOf(settings);
+  const meta = audience === "work" && (on.gpt || on.local) ? await repo.bridgeMeta(ownerId, AGENT_ALIVE_MS) : null;
+  // bieg starej grupy (bez pozycji) z prefiksem GPT albo lokalnym: Mac już go uruchomił, więc agent jest gotowy
+  const forced = opts.focus?.startsWith(GPT_PREFIX) ? "gpt" : opts.focus?.startsWith(LOCAL_PREFIX) ? "local" : null;
+  // grupa pozycji dla agenta k (ta sama grupa wysiłku, osobny bieg z prefiksem modelu); false = ta pozycja nie jest teraz dla nikogo tutaj
+  const via = (k: AgentKey, c: Choice | null): Choice | null | false => {
+    if (!on[k]) return false;
+    if (k === "claude") return c;
+    if (audience !== "work" || (forced !== k && !agentReady(k, meta))) return false;
+    return choiceFor(k, c, settings);
+  };
   const weightOf = new Map(tasks.map((t) => [t.id, projects.find((p) => p.id === t.projectId)?.weight ?? null]));
   const stepOf = new Map(tasks.flatMap((t) => t.steps.map((st) => [st.id, st] as const)));
   const projectOf = new Map(tasks.map((t) => [t.id, projects.find((p) => p.id === t.projectId)?.name ?? null]));
@@ -162,7 +168,8 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   const items: QueueItem[] = [];
   // pozycja w grupie biegu (albo bez focus: zawsze); q: pozycja kolejki (bez q tylko liczy się do grup)
   type Q = Omit<QueueItem, "rank" | "taken" | "choice" | "lockStep" | "sig"> & { lockStep?: string | null; sig?: string };
-  const take = (c: Choice | null, rank: number, q?: Q): boolean => {
+  const take = (c: Choice | null | false, rank: number, q?: Q): boolean => {
+    if (c === false) return false;   // agent wyłączony albo niegotowy: pozycja czeka poza kolejką
     if (c) seen.push({ rank, c, key: q?.key ?? null });
     const ok = (!opts.focus || (c?.key ?? "") === opts.focus) && (!opts.item || q?.key === opts.item);
     if (!ok) skipped++;
@@ -175,11 +182,12 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   const chatLock = (taskId: string) => { const e = chatOf.get(taskId); const one = e && e.steps.size === 1 ? [...e.steps][0] : null; return one ?? null; };
   const forStep = (st: Step, taskId: string) => (cfg ? stepChoice(cfg, st, { weight: weightOf.get(taskId) }) : null);
   // wiadomość albo odpowiedź przy kroku idzie na poziomie tego kroku (kartka Piotra co najmniej Analiza), bez kroku na Analizie
-  const forTaskMsg = (taskId: string, stepId?: string | null) => { const st = stepId ? stepOf.get(stepId) : undefined; return viaGpt(cfg ? (st ? forStep(st, taskId) : choiceOf(cfg, "analysis")) : null); };
+  const taskOf = new Map(tasks.map((t) => [t.id, t]));
+  const forTaskMsg = (taskId: string, stepId?: string | null) => { const st = stepId ? stepOf.get(stepId) : undefined; return via(wantedAgent(st, taskOf.get(taskId)), cfg ? (st ? forStep(st, taskId) : choiceOf(cfg, "analysis")) : null); };
   const chatStep = (m: (typeof allChat)[number]) => (m.actions as { stepId?: string } | null)?.stepId ?? null;
   const chat = allChat.filter((m) => take(forTaskMsg(m.taskId, chatStep(m)), 0, { key: `chat:${m.taskId}`, kind: "chat", taskId: m.taskId, taskTitle: m.taskTitle, stepId: chatStep(m), label: `Twoja wiadomość: „${m.text.replace(/\s+/g, " ").slice(0, 80)}”`, line: `wiadomość w zadaniu [${m.taskId}] „${m.taskTitle}” (sekcja WIADOMOŚCI PIOTRA)`, lockStep: chatLock(m.taskId), sig: (chatOf.get(m.taskId)?.ids ?? []).join(",") }));
   // wiadomości z głównej kanwy i paska (paczka 29): jedna pozycja kolejki na całą kanwę, na Analizie
-  const commands = canvasChat.filter(() => take(viaGpt(cfg ? choiceOf(cfg, "analysis") : null), 0, { key: CANVAS_KEY, kind: "chat", taskId: "", taskTitle: "Główna kanwa", stepId: null, label: `Twoja wiadomość: „${canvasChat[0].text.replace(/\s+/g, " ").slice(0, 80)}”`, line: "wiadomość z głównej kanwy (sekcja WIADOMOŚCI Z GŁÓWNEJ KANWY)", sig: canvasChat.map((m) => m.id).join(",") }));
+  const commands = canvasChat.filter(() => take(via("claude", cfg ? choiceOf(cfg, "analysis") : null), 0, { key: CANVAS_KEY, kind: "chat", taskId: "", taskTitle: "Główna kanwa", stepId: null, label: `Twoja wiadomość: „${canvasChat[0].text.replace(/\s+/g, " ").slice(0, 80)}”`, line: "wiadomość z głównej kanwy (sekcja WIADOMOŚCI Z GŁÓWNEJ KANWY)", sig: canvasChat.map((m) => m.id).join(",") }));
   const open = scoreAll(tasks, projects, samples).filter((s) => !s.task.doneAt && !s.task.deletedAt);
   const unfinished = new Set(tasks.filter((t) => !t.doneAt && !t.deletedAt).map((t) => t.id));
   const free = open.filter((s) => !s.task.dependsOn.some((d) => unfinished.has(d)));   // zadania, które nie czekają na inne zadania
@@ -190,12 +198,12 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
   const waitingWhole = new Set(openQ.filter((q) => !q.stepId).map((q) => q.taskId));
   const waitingStep = new Set(openQ.map((q) => q.stepId).filter((x): x is string => !!x));
   // rozpisanie zadania zawsze na Strategii
-  const noSteps = free.filter((s) => !s.task.steps.length && !waitingTask.has(s.task.id) && take(viaGpt(cfg ? choiceOf(cfg, "strategy") : null), 3,
+  const noSteps = free.filter((s) => !s.task.steps.length && !waitingTask.has(s.task.id) && take(via(wantedAgent(null, s.task), cfg ? choiceOf(cfg, "strategy") : null), 3,
     { key: `task:${s.task.id}`, kind: "breakdown", taskId: s.task.id, taskTitle: s.task.title, stepId: null, label: "Rozpisanie na kroki", line: `rozpisanie zadania [${s.task.id}] „${s.task.title}” (sekcja ZADANIA BEZ KROKÓW)`, sig: `task:${s.task.id}:${s.task.title}` }));
   const attN = await repo.countAttachments(noSteps.map((s) => s.task.id));
   // tytuły zadań wpisane jako cała wiadomość Piotra (dłuższe niż 6 słów albo zdanie z kropką), których agent jeszcze nie skrócił
   // samo skrócenie tytułu to Mechanika
-  const longTitles = open.filter((s) => !s.task.titleOriginal && isLongTitle(s.task.title) && take(viaGpt(cfg ? choiceOf(cfg, "mechanics") : null), 8,
+  const longTitles = open.filter((s) => !s.task.titleOriginal && isLongTitle(s.task.title) && take(via("claude", cfg ? choiceOf(cfg, "mechanics") : null), 8,
     { key: `title:${s.task.id}`, kind: "title", taskId: s.task.id, taskTitle: s.task.title, stepId: null, label: "Skrócenie tytułu", line: `tytuł zadania [${s.task.id}] (sekcja TYTUŁY DO SKRÓCENIA)`, sig: `title:${s.task.id}:${s.task.title}` }));
   const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
   const answered = allAnswered.filter((q) => take(forTaskMsg(q.taskId, q.stepId), 4,
@@ -208,9 +216,9 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
     if (waitingWhole.has(s.task.id)) continue;
     for (const st of s.task.steps) {
       if (waitingStep.has(st.id)) continue;
-      // paczka 77: krok, który GPT oddał z braku konektora (need claude), robi Claude
-      // krok z aplikacją z konta Claude, z kodem, plikiem albo modelem wybranym na karcie zostaje przy Claude także po przełączeniu na GPT
-      const c = gpt && gptCanStep(st) && st.need?.kind !== "claude" ? viaGpt(forStep(st, s.task.id)) : forStep(st, s.task.id);
+      // paczka 84: krok robi agent, o którego prosił Piotr (krok, potem zadanie, inaczej Claude). Krok z aplikacją z konta Claude, z kodem,
+      // plikiem albo modelem wybranym na karcie oraz krok oddany przez GPT z braku konektora (paczka 77) robi Claude
+      const c = via(doerOf(wantedAgent(st, s.task), st), forStep(st, s.task.id));
       // grafiki kroku (paczka 29): agent ogląda tylko je; [] = krok bez grafik, brak listy = krok sprzed przypisywania
       const pics = st.attachmentIds ? (st.attachmentIds.length ? ` | grafiki kroku: ${st.attachmentIds.map((id) => `[${id}]`).join(", ")} (get_attachment tylko te)` : " | bez grafik") : "";
       const line = `- krok [${st.id}] „${st.title}” (${st.tool}) w zadaniu [${s.task.id}] „${s.task.title}”${st.detail ? ": " + st.detail.slice(0, 200) : ""}${pics}`;
@@ -251,7 +259,7 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
       // Kartka zawsze na Analizie (także przy GPT: wystarczy Task Hub); klucz osobny od kroku, żeby kolejka pokazała „kartka Twojego kroku”
       if (st.tool === "manual") {
         if (needsOwnerCard(st)) {
-          const cc = viaGpt(cfg ? choiceOf(cfg, "analysis") : null);
+          const cc = via(wantedAgent(st, s.task), cfg ? choiceOf(cfg, "analysis") : null);
           const q = { key: `card:${st.id}`, kind: "card" as const, taskId: s.task.id, taskTitle: s.task.title, stepId: st.id, label: `Kartka kroku ${String(n).padStart(2, "0")}: ${st.title}`, line: `kartka kroku Piotra [${st.id}] „${st.title}” w zadaniu [${s.task.id}] (sekcja KARTKI KROKÓW PIOTRA DO UŁOŻENIA)`, sig: `card:${st.id}:${st.dependsOn.join(",")}` };
           if (take(cc, 1, q)) cards.push(line);
         }
@@ -262,8 +270,27 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
       if (st.needsApproval) { if (!st.blocks?.some((b) => b.type === "draft" && !b.stale)) add(approval, line); } else add(ready, line);
     }
   }
+  // paczka 84: sprawdzenie na życzenie Piotra (krok ma checkBy). Gdy agent skończył swoją część (krok zamknięty przez agenta albo szkic
+  // czeka na „Zatwierdź”), drugi agent czyta wynik i zapisuje uwagi przez check_step. Nowa praca na kroku po sprawdzeniu = sprawdzenie od nowa
+  const checks: string[] = [];
+  for (const s of free) {
+    if (waitingWhole.has(s.task.id)) continue;
+    for (const st of s.task.steps) {
+      const by = st.checkBy as AgentKey | null | undefined;
+      if (!by || waitingStep.has(st.id)) continue;
+      const draftWaits = st.needsApproval && st.status !== "done" && !st.approvedAt && !st.sendStartedAt && !!st.blocks?.some((b) => b.type === "draft" && !b.stale);
+      const finished = (st.status === "done" && st.doneBy === "agent") || draftWaits;
+      const workAt = st.agentAt ?? st.doneAt ?? "";
+      if (!finished || (st.check && st.check.at >= workAt)) continue;
+      const n = s.task.steps.indexOf(st) + 1;
+      const line = `- krok [${st.id}] „${st.title}” w zadaniu [${s.task.id}] „${s.task.title}”: sprawdza ${AGENT_LABELS[by] ?? by}`;
+      const q = { key: `check:${st.id}`, kind: "check" as const, taskId: s.task.id, taskTitle: s.task.title, stepId: st.id, label: `Sprawdzenie kroku ${String(n).padStart(2, "0")}: ${st.title}`,
+        line: `sprawdzenie kroku [${st.id}] „${st.title}” w zadaniu [${s.task.id}] (sekcja KROKI DO SPRAWDZENIA)`, sig: `check:${st.id}:${workAt}` };
+      if (take(via(by, cfg ? choiceOf(cfg, "analysis") : null), 5, q)) checks.push(line);
+    }
+  }
   if (!opts.peek) await Promise.all([repo.markQuestionsSeen(ownerId, answered.map((q) => q.id)), repo.markChatSeen(ownerId, { ids: [...commands, ...chat].map((m) => m.id) })]);
-  const counts: WorkCounts = { chat: chat.length + commands.length, going: going.length, approved: approved.length, noSteps: noSteps.length, answered: answered.length, ready: ready.length + files.length + cards.length, approval: approval.length, titles: longTitles.length };
+  const counts: WorkCounts = { chat: chat.length + commands.length, going: going.length, approved: approved.length, noSteps: noSteps.length, answered: answered.length, ready: ready.length + files.length + cards.length + checks.length, approval: approval.length, titles: longTitles.length };
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const out = [
     commands.length ? COMMANDS_HEAD + "\n" + commands.map((m) => `- wiadomość [${m.id}] (${m.createdAt.slice(0, 16).replace("T", " ")} UTC): ${preview(m.text.replace(/\s+/g, " "))}`).join("\n") : "",
@@ -279,6 +306,7 @@ export async function workSummary(ownerId: string, opts: { peek?: boolean; audie
     files.length ? "PLIKI NA MACU (start_step → zapisz nowy plik narzędziem Write w folderze z linii „Foldery na pliki” na końcu polecenia → tę samą treść pokaż na kartce przez set_blocks jako klocek free → complete_step z polem file = pełna ścieżka; gdy folderu nie ma na liście: leave_step z powodem „Dodaj folder <ścieżka> w Ustawieniach aplikacji Task Hub na Macu (Foldery na pliki)” i polem needFolder (kind files, ta ścieżka)):\n" + files.join("\n") : "",
     approval.length ? "KROKI WYMAGAJĄCE ZGODY PIOTRA (przygotuj gotowy szkic przez set_blocks jako blok draft ze status proposed; niczego nie wysyłaj, krok sam przejdzie do zatwierdzenia):\n" + approval.join("\n") : "",
     cards.length ? CARD_SECTION + "\n" + cards.join("\n") : "",
+    checks.length ? CHECK_SECTION + "\n" + checks.join("\n") : "",
     longTitles.length ? `TYTUŁY DO SKRÓCENIA (update_task z nowym title, nic więcej; ${TITLE_RULE}; pierwotny tytuł zostaje zapisany sam):\n` + longTitles.map((s) => `- zadanie [${s.task.id}] „${s.task.title}”`).join("\n") : "",
     waitingWhole.size ? `ZADANIA CZEKAJĄCE NA ODPOWIEDŹ PIOTRA (pomiń): ${[...waitingWhole].map((id) => `[${id}]`).join(", ")}` : "",
     waitingStep.size ? `KROKI CZEKAJĄCE NA ODPOWIEDŹ PIOTRA (pomiń; inne kroki tych zadań rób): ${[...waitingStep].map((id) => `[${id}]`).join(", ")}` : "",

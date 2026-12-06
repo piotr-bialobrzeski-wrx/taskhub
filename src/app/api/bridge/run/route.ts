@@ -58,12 +58,16 @@ export async function POST(req: Request) {
   // Claude Code dostaje token tego biegu (bez wysyłek, gaśnie z końcem biegu), nigdy token mostka
   const token = await repo.createRunToken(a.ownerId, { kind: "work", runId: run.id }, RUN_MAX_MIN + 10);
   // przełącznik GPT (paczka 40): grupa pracy dla Codex; aplikacja na Macu uruchamia wtedy codex exec zamiast Claude Code, z tym samym tokenem biegu
-  if (pick?.choice.runner === "gpt") {
-    return Response.json({ run, kind: "work", runner: "codex", prompt: codexWorkPrompt(), mcp: mcpUrl(), token, maxMinutes: RUN_MAX_MIN, staleMinutes: RUN_STALE_MIN,
-      model: gptModelName(pick.model), effort: codexEffort(pick.choice.effort), fallbackModel: "", level: pick.choice.level, disabledTools: CODEX_DISABLED_TOOLS,
-      modelLabel: pick.limited ? `limit ${modelLabel(pick.limited.model)} do ${fmtTime(pick.limited.until)}` : runLabel(pick.model, pick.choice.effort) }, { headers: NO_STORE });
-  }
+  if (pick?.choice.runner) return codexRun(run, null, pick, token);
   return Response.json({ run, kind: "work", runner: "claude", prompt: bridgeWorkPrompt(), mcp: mcpUrl(), token, maxMinutes: RUN_MAX_MIN, staleMinutes: RUN_STALE_MIN, ...modelFields(pick) }, { headers: NO_STORE });
+}
+
+// bieg Codex (paczka 40) dla GPT albo agenta lokalnego (paczka 84: local = Codex z modelem z Ollamy, --oss, bez internetu); ten sam token biegu
+function codexRun(run: repo.BridgeRun, item: Record<string, unknown> | null, pick: RunPick, token: string): Response {
+  const local = pick.choice.runner === "local";
+  return Response.json({ run, kind: "work", runner: "codex", local, ...(item ? { item } : {}), prompt: codexWorkPrompt({ local }), mcp: mcpUrl(), token, maxMinutes: RUN_MAX_MIN, staleMinutes: RUN_STALE_MIN,
+    model: gptModelName(pick.model), effort: codexEffort(pick.choice.effort), fallbackModel: "", level: pick.choice.level, disabledTools: CODEX_DISABLED_TOOLS,
+    modelLabel: pick.limited ? `limit ${modelLabel(pick.limited.model)} do ${fmtTime(pick.limited.until)}` : runLabel(pick.model, pick.choice.effort) }, { headers: NO_STORE });
 }
 
 // model biegu: zapisany w biegu (list_work, „ostatnio: model · wysiłek” na krokach) i podany aplikacji na Macu (--model, --effort, --fallback-model)
@@ -112,11 +116,7 @@ async function itemRunInner(a: BridgeAuth, bridge: string, par: number, avoid: s
     if (!run) continue;   // ktoś wziął w międzyczasie albo miejsca się skończyły: następna pozycja (startBridgeRun sprawdza oba)
     const token = await repo.createRunToken(a.ownerId, { kind: "work", runId: run.id }, RUN_MAX_MIN + 10);
     const item = { key: it.key, sig: it.sig, taskId: it.taskId, stepId: it.stepId, label: it.label, taskTitle: it.taskTitle };
-    if (pick?.choice.runner === "gpt") {
-      return Response.json({ run, kind: "work", runner: "codex", item, prompt: codexWorkPrompt(), mcp: mcpUrl(), token, maxMinutes: RUN_MAX_MIN, staleMinutes: RUN_STALE_MIN,
-        model: gptModelName(pick.model), effort: codexEffort(pick.choice.effort), fallbackModel: "", level: pick.choice.level, disabledTools: CODEX_DISABLED_TOOLS,
-        modelLabel: pick.limited ? `limit ${modelLabel(pick.limited.model)} do ${fmtTime(pick.limited.until)}` : runLabel(pick.model, pick.choice.effort) }, { headers: NO_STORE });
-    }
+    if (pick?.choice.runner) return codexRun(run, item, pick, token);
     return Response.json({ run, kind: "work", runner: "claude", item, prompt: bridgeWorkPrompt(), mcp: mcpUrl(), token, maxMinutes: RUN_MAX_MIN, staleMinutes: RUN_STALE_MIN, ...modelFields(pick) }, { headers: NO_STORE });
   }
   if (soonest) return Response.json({ error: `limit modeli do ${fmtTime(soonest)}`, until: soonest, limit: true }, { status: 429, headers: NO_STORE });

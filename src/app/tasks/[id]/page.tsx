@@ -6,7 +6,7 @@ import * as repo from "@/lib/repo";
 import { bundle } from "@/lib/services";
 import { composeStatic } from "@/lib/agent/compose";
 import { breakdownPrompt, handoffPrompt, claudeUrl } from "@/lib/agent/handoff";
-import { DECISION_TITLE_RE, EXTERNAL_TOOLS, isOwnerStep, needsOwnerCard, sphereOf, toolLabel, type Block, type Question, type Step, type Task } from "@/lib/schema";
+import { AGENT_LABELS, agentKey, DECISION_TITLE_RE, EXTERNAL_TOOLS, isOwnerStep, needsOwnerCard, sphereOf, toolLabel, type Block, type Question, type Step, type Task } from "@/lib/schema";
 import { agentMinOf, estOf, fmtMin, remainEst, spentMin, taskAgent, taskSpent, todayISO } from "@/lib/time";
 import { isComplete } from "@/lib/priority";
 import { availableProviders } from "@/lib/ai";
@@ -37,7 +37,7 @@ import { GrowTextarea } from "@/components/GrowTextarea";
 import { DoneAsk, HeadTitle, InlineText, PromptBox, StepMeta, TimeAsk, type StepConnection, type StepModelInfo } from "@/components/StepFields";
 import { choiceOf, LEVEL_LABELS, modelConfig, modelLabel, runLabel, stepLevel } from "@/lib/agent/models";
 import { indexFrom } from "@/lib/search";
-import { codexStateOf, runnerOf } from "@/lib/agent/runner";
+import { agentBarOf, doerOf, wantedAgent } from "@/lib/agent/runner";
 import { Icon, plural } from "@/components/canvas/ui";
 import { DueControl, PrioPicker, ProjectPicker } from "@/components/canvas/widgets";
 import { projColor } from "@/components/canvas/ui";
@@ -45,7 +45,7 @@ import { PublishCard, cardModeOf } from "@/components/PublishCard";
 import { MonthDays } from "@/components/MonthDays";
 import { monthView } from "@/lib/sheet-month";
 import { dayKey } from "@/lib/clock";
-import { answerQuestionForm, restoreBlocksForm, backToTodo, cancelCloudRun, compose, dismissQuestion, factPref, handoff, linkTasks, markDone, prepare, renameTask, reopen, runInCloud, saveReport, stopWorkForm, setTaskDue, setLevel, setProject, trashTask, updateTaskForm } from "../../actions";
+import { answerQuestionForm, fixAfterCheck, restoreBlocksForm, backToTodo, cancelCloudRun, compose, dismissQuestion, factPref, handoff, linkTasks, markDone, prepare, renameTask, reopen, runInCloud, saveReport, stopWorkForm, setTaskDue, setLevel, setProject, trashTask, updateTaskForm } from "../../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -237,7 +237,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
       agentQueue={aq}
       steps={tiles}
       groups={groups.map((g) => ({ id: g.id, name: g.name, color: g.color, x: g.x, y: g.y, w: g.w, h: g.h, members: g.members, auto: g.auto }))}
-      aiOn={aiOn} agent={runnerOf(o.settings)} codex={codexStateOf(bridge.meta)} index={indexFrom(b)}
+      aiOn={aiOn} agents={agentBarOf(o.settings, bridge)} index={indexFrom(b)}
       feed={feed} work={bubble}
       simple={isSimpleTask(t)} focus={focus ?? null} runbar={runbar} runAction={runAction} taskBar={taskBar} taskBody={taskBody} panels={panels} questions={questionsNode} ask={ask} />
     </>
@@ -333,9 +333,12 @@ function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, orig
   // paczka 69: kroki, na które ten krok naprawdę jeszcze czeka (z numerem i nazwą); zrobione nie liczą się do „czeka na”
   const waitingOn = t.steps.filter((x) => s.dependsOn.includes(x.id) && x.status !== "done").map((x) => `krok ${String(t.steps.indexOf(x) + 1).padStart(2, "0")} „${shortTitle(x.title, 50)}”`);
   // paczka 69: w podpisie tylko kto robi (i model albo czas Claude'a przy kroku agenta); szacunek, czas Piotra i „czeka na N” zniknęły
-  const tech = [toolLabel(s.tool), model && !done ? model.now : null, own ? null : agentMin ? `Claude ${fmtMin(agentMin)}` : null, own ? null : s.needsApproval ? "wymaga zgody" : "bez zgody"].filter(Boolean).join(" · ");
+  // paczka 84: kto robi krok (gdy Piotr poprosił o innego agenta) i kto go sprawdzi
+  const doer = own ? null : AGENT_LABELS[doerOf(wantedAgent(s, t), s)];
+  const checker = agentKey(s.checkBy) ? AGENT_LABELS[agentKey(s.checkBy)!] : null;
+  const tech = [toolLabel(s.tool), model && !done ? model.now : null, own ? null : agentMin ? `${doer} ${fmtMin(agentMin)}` : null, checker ? `sprawdza ${checker}` : null, own ? null : s.needsApproval ? "wymaga zgody" : "bez zgody"].filter(Boolean).join(" · ");
   const took = whoDid(s) === "Ty" ? spentMin(s) : agentMin;
-  const meta = done && s.filePath ? `Zapisano na Macu · ${fileName(s.filePath)}` : done ? `${whoDid(s)}${took ? ` · ${fmtMin(took)}` : ""}` : state === "ready" && !mode ? (own ? `Ty · ~${fmtMin(estOf(s))}` : `${toolLabel(s.tool)} · Claude`) : null;
+  const meta = done && s.filePath ? `Zapisano na Macu · ${fileName(s.filePath)}` : done ? `${whoDid(s)}${took ? ` · ${fmtMin(took)}` : ""}` : state === "ready" && !mode ? (own ? `Ty · ~${fmtMin(estOf(s))}` : `${toolLabel(s.tool)} · ${doer}${checker ? `, sprawdzi ${checker}` : ""}`) : null;
 
   // paczka 43: szkic-arkusz (np. wpisy czasu) stoi zawsze na całą szerokość, a źródła zwinięte pod nim („Skąd te wpisy”), jak w prototypie;
   // paczka 44: przed decyzją biała karta bez linii „Szkic do zatwierdzenia” (stan dnia mówi nagłówek dnia i przycisk zgody)
@@ -345,7 +348,7 @@ function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, orig
     <div className={"zone ans now " + head.cls + (sheetCard ? " sheetc" : "")}>
       {redoOn ? <RedoHead redo={redo!} /> : null}
       {sheetOpen || redoOn ? null : <div className="now-h">
-        {(s.status === "handoff" || (s.status === "todo" && activity)) && !mode ? (activity ? <Activity text={activity.text} detail={activity.detail} since={activity.since} who="Claude" big />
+        {(s.status === "handoff" || (s.status === "todo" && activity)) && !mode ? (activity ? <Activity text={activity.text} detail={activity.detail} since={activity.since} who={activity.who ?? doer ?? "Claude"} big />
           : <span className="working" title={s.cloud ? "Claude w chmurze robi ten krok; wynik pojawi się tutaj" : prompt ? "Claude robi ten krok przez konektor; wynik pojawi się tutaj" : undefined}><span className="pulse" />{s.cloud ? "Claude w chmurze pracuje" : "Claude pracuje"}{s.handoffAt ? ` od ${fmtTime(s.handoffAt)}` : ""}</span>)
           : <span>{head.title}{done && s.doneAt ? ` ${fmtTime(s.doneAt)}` : ""}</span>}
         {meta && !(s.status === "todo" && activity) ? <small>· {meta}</small> : null}
@@ -384,6 +387,11 @@ function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, orig
         ? <div key={i} className="confirm"><b>Do potwierdzenia:</b><span>{l.text.replace(/^do potwierdzenia:\s*/i, "")}</span></div>
         : <div key={i} className="note">{l.text}</div>)}</div> : null}
       {outputExtra ? <div className="note">{outputExtra}</div> : null}
+      {s.check ? <div className={"checkres" + (s.check.ok ? " ok" : "")}>
+        <b>{AGENT_LABELS[agentKey(s.check.by) ?? "claude"]} sprawdził{s.check.ok ? ": bez uwag" : ": uwagi"}</b> <small>{fmtTime(s.check.at)}</small>
+        <div className="checknotes">{s.check.notes}</div>
+        {!s.check.ok && !wasSent(s) ? <form action={fixAfterCheck.bind(null, t.id, s.id)}><PendingButton className="btn" busy="Zlecam…" title={`${doer ?? "Agent"} poprawi krok według tych uwag`}>Niech {doer ?? "agent"} poprawi</PendingButton></form> : null}
+      </div> : null}
       {review?.summary ? <div className={"review" + (review.fits === false || review.warning ? " warn" : "")}>{review.warning ? <div><b>Uwaga:</b> {review.warning}</div> : null}<div>{review.summary}</div>{review.links?.filter(isHttpUrl).length ? <div className="deps">{review.links.filter(isHttpUrl).map((u) => <a key={u} className="chip" href={u} target="_blank" rel="noopener"><span>{u.replace(/^https?:\/\//, "").slice(0, 40)}</span></a>)}</div> : null}</div> : null}
       {!mode || mode === "sent" || mode === "unsent" ? (
         <div className="actions">

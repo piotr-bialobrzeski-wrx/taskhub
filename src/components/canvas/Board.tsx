@@ -13,7 +13,7 @@ import type { AgentQueue } from "@/lib/agent/work";
 import { QueuePanel } from "./Queue";
 import { appClass, type ChatMode } from "@/lib/chat-side";
 import { AddButton, AgentPill, BackPill, BrandButton, MakePill, ViewPill, useFitBar, useView } from "./pills";
-import type { CodexState, Runner } from "@/lib/agent/runner";
+import type { AgentBar } from "@/lib/agent/runner";
 import { SearchPill } from "./SearchPill";
 import { Draw } from "./Draw";
 import { Review } from "./Review";
@@ -28,7 +28,7 @@ export type ArchRow = { id: string; title: string; when: string; summary: string
 export type BoardInitial = { view?: string; p?: string; t?: string; focus?: string };
 export type BoardProps = {
   tasks: TaskTile[]; groups: GroupVM[]; projects: ProjectRow[]; companies: CompanyRow[]; projTasks: ProjTask[]; index: SearchItem[]; initial: BoardInitial;
-  aiOn: boolean; agent: Runner; codex?: CodexState; feed: FeedItem[];
+  aiOn: boolean; agents: AgentBar; feed: FeedItem[];
   work?: WorkBubble | null;   // dymek pracy: wiadomość z kanwy czeka na Claude albo Claude ją robi (paczka 29)
   agentQueue: AgentQueue;   // kolejka agenta w lewym dolnym rogu (paczka 18)
   archive: { done: ArchRow[]; trash: ArchRow[]; trashDays: number };
@@ -59,7 +59,7 @@ export function TaskTileView({ t }: { t: TaskTile }) {
         <PrioPill base={t.base} eff={t.eff} why={t.why} tile />
         {t.due ? <DueChip due={t.due} /> : null}
         {t.activity ? (
-          <span className="t-rt"><Activity text={t.activity.text} detail={t.activity.detail} since={t.activity.since} who="Claude" /></span>
+          <span className="t-rt"><Activity text={t.activity.text} detail={t.activity.detail} since={t.activity.since} who={t.activity.who ?? "Claude"} /></span>
         ) : (
           <span className="t-rt">
             <span className="cnt cnt-a" title={`Kroki ${t.progress.done}/${t.progress.all} · ${t.estText}`}>{cnt}</span>
@@ -325,7 +325,7 @@ export function Board(p: BoardProps) {
         <span className="sp" />
         {!off && view === "canvas" ? <AddButton tileLabel="Dodaj zadanie" groupLabel={n ? "Zgrupuj zaznaczone" : "Dodaj grupę"} onTile={() => setNamer("tile")} onGroup={() => setNamer("group")} layout={layoutMenu} /> : null}
         <SearchPill index={p.index} screen={screen} value={q} onChange={setQ} onPick={onPick} />
-        <AgentPill agent={p.agent} codex={p.codex} aiOn={p.aiOn} />
+        <AgentPill agents={p.agents} aiOn={p.aiOn} />
       </div>
 
       {menu ? (

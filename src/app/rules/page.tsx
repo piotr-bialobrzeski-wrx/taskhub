@@ -5,7 +5,8 @@ import { requireOwner } from "@/lib/session";
 import * as repo from "@/lib/repo";
 import { availableProviders } from "@/lib/ai";
 import { indexFrom } from "@/lib/search";
-import { runnerOf } from "@/lib/agent/runner";
+import { agentBarOf } from "@/lib/agent/runner";
+import { BRIDGE_ALIVE_MS } from "@/lib/bridge";
 import { bundle } from "@/lib/services";
 import { toolLabel, type Rule, type RuleKind } from "@/lib/schema";
 import { PendingButton } from "@/components/Pending";
@@ -21,7 +22,7 @@ const when = (iso: string) => new Date(iso).toLocaleString("pl-PL", { timeZone: 
 
 export default async function Rules() {
   const o = await requireOwner();
-  const [b, versions] = await Promise.all([bundle(o.id), repo.listRuleVersions(o.id)]);
+  const [b, versions, bridge] = await Promise.all([bundle(o.id), repo.listRuleVersions(o.id), repo.bridgeStatus(o.id, BRIDGE_ALIVE_MS)]);
   const rules = b.rules, projects = b.projects.map((p) => ({ id: p.id, name: p.name, color: p.color })), companies = b.companies.map((c) => ({ id: c.id, name: c.name }));
   const avail = availableProviders();
   const proj = (id: string | null) => projects.find((p) => p.id === id) ?? null;
@@ -36,7 +37,7 @@ export default async function Rules() {
   const chars = rules.filter((r) => r.kind !== "procedure").reduce((a, r) => a + r.body.length, 0);
   return (
     <main className="page withbar">
-      <PageBar title="Zasady pracy" index={indexFrom(b)} screen="rules" agent={runnerOf(o.settings)} aiOn={avail.length > 0} />
+      <PageBar title="Zasady pracy" index={indexFrom(b)} screen="rules" agents={agentBarOf(o.settings, bridge)} aiOn={avail.length > 0} />
       <HashOpener />
       <p className="sub" style={{ marginTop: 0 }}>Agent w aplikacji, Claude, Claude Code i GPT dostają te zasady przy każdym zadaniu (przez konektor MCP albo w prompcie). Profile i zasady idą zawsze{chars ? ` (razem ${chars.toLocaleString("pl-PL")} znaków)` : ""}, procedury tylko wtedy, gdy pasują do pracy.</p>
       {groups.map((g) => {

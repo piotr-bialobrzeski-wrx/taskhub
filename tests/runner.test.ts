@@ -2,7 +2,8 @@
 // gdy Mac zgłasza Codex gotowy; kroki z aplikacjami z konta Claude, kodem i plikami zostają przy Claude; limit GPT nie blokuje Claude'a.
 // Część z bazą pomijana bez TEST_DATABASE_URL.
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
-import { codexEffort, codexStateOf, gptCanStep, gptChoice, gptModelOf, runnerOf } from "@/lib/agent/runner";
+import { agentBarOf, agentOfModel, agentsOf, codexEffort, codexStateOf, doerOf, gptCanStep, gptChoice, gptModelOf, localChoice, localModelOf, wantedAgent } from "@/lib/agent/runner";
+import { agentKey } from "@/lib/schema";
 import { modelLabel, runLabel, choiceOf, modelConfig, type ModelConfig } from "@/lib/agent/models";
 import { codexWorkPrompt } from "@/lib/bridge";
 import { CONNECTOR_NEED_RE, gptHandoffChat } from "@/lib/stepcard";
@@ -19,9 +20,6 @@ const MODELS = {
 
 describe("przełącznik Claude | GPT: reguły", () => {
   it("ustawienia: domyślnie Claude, model GPT jako dane, stan Codex z pulsu mostka", () => {
-    expect(runnerOf({})).toBe("claude");
-    expect(runnerOf({ agentRunner: "gpt" })).toBe("gpt");
-    expect(runnerOf({ agentRunner: "x" })).toBe("claude");
     expect(gptModelOf({ gptModel: " gpt-5.5-codex " })).toBe("gpt-5.5-codex");
     expect(gptModelOf({ gptModel: "zły; model" })).toBe("");
     expect(codexStateOf({ codex: "ready" })).toBe("ready");
@@ -49,6 +47,40 @@ describe("przełącznik Claude | GPT: reguły", () => {
     expect(p).toContain("list_work");
     expect(p).not.toContain("KROK Z KODEM");
     expect(p).toContain("szkic do zatwierdzenia");
+  });
+});
+
+describe("paczka 84: agenci razem, domyślnie Claude", () => {
+  it("włączniki: Claude i GPT domyślnie włączone, lokalny wyłączony; klucze agentów z różnych słów", () => {
+    expect(agentsOf({})).toEqual({ claude: true, gpt: true, local: false });
+    expect(agentsOf({ agents: { gpt: false, local: true } })).toEqual({ claude: true, gpt: false, local: true });
+    expect(agentKey("Codex")).toBe("gpt");
+    expect(agentKey("ollama")).toBe("local");
+    expect(agentKey("nikt")).toBeNull();
+  });
+  it("kto robi: prośba kroku, potem zadania, inaczej Claude; krok z aplikacją zawsze Claude", () => {
+    expect(wantedAgent(null, null)).toBe("claude");
+    expect(wantedAgent({ agent: null }, { agent: "gpt" })).toBe("gpt");
+    expect(wantedAgent({ agent: "local" }, { agent: "gpt" })).toBe("local");
+    expect(doerOf("gpt", { tool: "claude" })).toBe("gpt");
+    expect(doerOf("gpt", { tool: "slack" })).toBe("claude");
+    expect(doerOf("local", { tool: "claude", need: { kind: "claude" } })).toBe("claude");
+  });
+  it("agent z modelu biegu, grupa lokalna i pigułka liczą biegi", () => {
+    expect(agentOfModel("gpt:")).toBe("gpt");
+    expect(agentOfModel("local:gpt-oss:20b")).toBe("local");
+    expect(agentOfModel("opus")).toBe("claude");
+    expect(localModelOf({})).toBe("gpt-oss:20b");
+    expect(localChoice(null, "gpt-oss:20b")).toMatchObject({ model: "local:gpt-oss:20b", runner: "local", fallback: "" });
+    expect(modelLabel("local:gpt-oss:20b")).toBe("Lokalny gpt-oss:20b");
+    const bar = agentBarOf({ agents: { local: true } }, { alive: true, meta: { codex: "ready", local: "missing" }, runs: [{ model: "opus" }, { model: "gpt:" }, { model: "sonnet" }] });
+    expect(bar.busy).toEqual({ claude: 2, gpt: 1, local: 0 });
+    expect(bar.ready).toEqual({ claude: true, gpt: true, local: false });
+  });
+  it("prompt agenta lokalnego: bez wyszukiwarki", () => {
+    const p = codexWorkPrompt({ local: true });
+    expect(p).toContain("modelem lokalnym");
+    expect(p).not.toContain("i wyszukiwarkę internetową");
   });
 });
 
@@ -95,57 +127,90 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("przełącznik Claude | GPT: mos
     await sql()`delete from bridge_runs where owner_id = ${owner}`;
     await sql()`delete from api_tokens where owner_id = ${owner}`;
     await sql()`delete from chat_messages where owner_id = ${owner}`;
-    await repo.setUserSettings(owner, { models: MODELS, modelLimits: {}, agentRunner: null, gptModel: null });
+    await repo.setUserSettings(owner, { models: MODELS, modelLimits: {}, agents: null, gptModel: null, localModel: null });
     tok = await repo.createApiToken(owner, "mini", "bridge");
   });
   afterAll(async () => {
-    await repo.setUserSettings(owner, { modelLimits: {}, agentRunner: null, gptModel: null });
+    await repo.setUserSettings(owner, { modelLimits: {}, agents: null, gptModel: null, localModel: null });
     await sql().end({ timeout: 2 });
   });
 
-  it("GPT w pigułce + Codex gotowy: rozpisanie i dokument idą do Codex, krok ze Slackiem do Claude'a; Codex niegotowy = wszystko Claude", async () => {
+  it("domyślnie Claude; GPT tylko dla zadania, które o niego prosi; krok ze Slackiem i tak Claude; wyłączony GPT nic nie bierze", async () => {
     const fresh = await repo.createTask(owner, { title: "Nowy pomysł" });
-    const mixed = await repo.createTask(owner, { title: "Raport", steps: [{ title: "Przeczytaj wątek", tool: "slack", workLevel: "analysis" }] });
-    await actions.setAgentRunner("gpt");
-    expect(runnerOf(await repo.userSettings(owner))).toBe("gpt");
+    const forGpt = await repo.createTask(owner, { title: "Pomysł dla GPT", agent: "gpt" });
+    const mixed = await repo.createTask(owner, { title: "Raport", agent: "gpt", steps: [{ title: "Przeczytaj wątek", tool: "slack", workLevel: "analysis" }] });
 
-    // Mac bez Codex: przełącznik nic nie zmienia, pracuje Claude
+    // Mac bez Codex: zadanie dla GPT czeka, Claude robi swoje
     expect((await pulse("missing")).status).toBe(200);
     let b = await (await postRun()).json();
     expect(b).toMatchObject({ runner: "claude", model: "opus", level: "strategy" });
+    let lw = await call(b.token, "list_work", {});
+    expect(lw).toContain(fresh.id);
+    expect(lw).not.toContain(forGpt.id);
     await closeOpen();
 
-    // Codex gotowy: rozpisanie (Strategia) w Codex, z tokenem biegu, blokadą narzędzi chmury i wysiłkiem z poziomu
+    // Codex gotowy: rozpisanie zadania dla GPT w Codex, z tokenem biegu, blokadą narzędzi chmury i wysiłkiem z poziomu
     await repo.setUserSettings(owner, { gptModel: "gpt-5.5-codex" });
     await pulse("ready");
+    await repo.setUserSettings(owner, { queueOrder: [`task:${forGpt.id}`] });
     b = await (await postRun()).json();
-    expect(b).toMatchObject({ runner: "codex", model: "gpt-5.5-codex", effort: "high", fallbackModel: "", level: "strategy", modelLabel: "GPT gpt-5.5-codex · wysoki" });
+    expect(b).toMatchObject({ runner: "codex", local: false, model: "gpt-5.5-codex", effort: "high", fallbackModel: "", level: "strategy", modelLabel: "GPT gpt-5.5-codex · wysoki" });
     expect(b.disabledTools).toContain("cloud_work");
-    expect(b.prompt).toContain("Codex");
-    expect(b.token).toBeTruthy();
-    const lw = await call(b.token, "list_work", {});
-    expect(lw).toContain("TEN BIEG: GPT gpt-5.5-codex · wysoki");
-    expect(lw).toContain(fresh.id);
+    lw = await call(b.token, "list_work", {});
+    expect(lw).toContain(forGpt.id);
+    expect(lw).not.toContain(fresh.id);
     expect(lw).not.toContain(mixed.steps[0].id);
     expect((await repo.getBridgeRun(owner, b.run.id))?.model).toBe("gpt:gpt-5.5-codex");
-
-    // limit GPT: zapisany pod modelem GPT, więc Claude bierze swój krok ze Slackiem, a rozpisanie czeka na koniec limitu GPT
-    await patch(b.run.id, { outcome: "limit", note: "You've hit your usage limit." });
-    const lim = ((await repo.userSettings(owner)).modelLimits ?? {}) as Record<string, string>;
-    expect(Object.keys(lim)).toContain("gpt:gpt-5.5-codex");
-    b = await (await postRun()).json();
-    expect(b).toMatchObject({ runner: "claude", model: "opus", level: "analysis" });
-    const lw2 = await call(b.token, "list_work", {});
-    expect(lw2).toContain(mixed.steps[0].id);
-    expect(lw2).not.toContain(fresh.id);
     await closeOpen();
+    await repo.setUserSettings(owner, { queueOrder: [] });
 
-    // powrót na Claude: jedno kliknięcie, bez logowania; rozpisanie znowu u Claude'a
-    await repo.setUserSettings(owner, { modelLimits: {} });
-    await actions.setAgentRunner("claude");
+    // GPT wyłączony w pigułce: zadanie dla GPT nie wchodzi do kolejki, krok ze Slackiem robi Claude
+    await actions.setAgentOn("gpt", false);
+    expect(agentsOf(await repo.userSettings(owner)).gpt).toBe(false);
     b = await (await postRun()).json();
-    expect(b).toMatchObject({ runner: "claude", level: "strategy" });
+    expect(b.runner).toBe("claude");
+    lw = await call(b.token, "list_work", {});
+    expect(lw).not.toContain(forGpt.id);
     await closeOpen();
-    await sql()`delete from tasks where id in (${fresh.id}, ${mixed.id})`;
+    await actions.setAgentOn("gpt", true);
+    await sql()`delete from tasks where id in (${fresh.id}, ${forGpt.id}, ${mixed.id})`;
+  });
+
+  it("agent lokalny: Codex z modelem z Ollamy, tylko gdy włączony i Mac zgłasza Ollamę", async () => {
+    const t = await repo.createTask(owner, { title: "Proste podsumowanie", agent: "local" });
+    await work.GET(new Request("http://x/api/bridge/work?host=mini&runner=claude&state=idle&v=2&codex=auth&local=ready", { headers: H(tok) }));
+    expect((await (await postRun()).json()).runner ?? "none").not.toBe("codex");   // wyłączony
+    await closeOpen();
+    await actions.setAgentOn("local", true);
+    const b = await (await postRun()).json();
+    expect(b).toMatchObject({ runner: "codex", local: true, model: "gpt-oss:20b" });
+    expect(b.prompt).toContain("modelem lokalnym");
+    await closeOpen();
+    await actions.setAgentOn("local", false);
+    await sql()`delete from tasks where id = ${t.id}`;
+  });
+
+  it("sprawdzenie na życzenie: krok zrobiony przez Claude'a ze sprawdzeniem GPT idzie do GPT, check_step zapisuje uwagi", async () => {
+    const t = await repo.createTask(owner, { title: "Analiza ofert", steps: [{ title: "Porównaj oferty", tool: "claude", workLevel: "analysis", checkBy: "gpt" }] });
+    const st = t.steps[0];
+    expect(st.checkBy).toBe("gpt");
+    await repo.updateStep(st.id, { status: "done", doneBy: "agent", doneAt: new Date().toISOString(), report: "Tabela ofert." });
+    await pulse("ready");
+    const b = await (await postRun()).json();
+    expect(b).toMatchObject({ runner: "codex", level: "analysis" });
+    const lw = await call(b.token, "list_work", {});
+    expect(lw).toContain("KROKI DO SPRAWDZENIA");
+    expect(lw).toContain(st.id);
+    expect(await call(b.token, "check_step", { stepId: st.id, ok: false, notes: "Brak ceny w ofercie B.\nZła data." })).toContain("Zapisano");
+    const after = (await repo.getTask(owner, t.id))!.steps[0];
+    expect(after.check).toMatchObject({ by: "gpt", ok: false });
+    const chat = await repo.listChat(owner, t.id, 5);
+    expect(chat.some((m) => m.text.includes("GPT sprawdził krok") && m.text.includes("2 uwagi"))).toBe(true);
+    await closeOpen();
+    // sprawdzony: nie wraca do kolejki
+    const b2 = await (await postRun()).json();
+    if (b2.token) expect(await call(b2.token, "list_work", {})).not.toContain("KROKI DO SPRAWDZENIA");
+    await closeOpen();
+    await sql()`delete from tasks where id = ${t.id}`;
   });
 });

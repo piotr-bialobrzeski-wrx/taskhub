@@ -2,13 +2,15 @@
 // narzędzia), z czym to powiązać (zadanie, krok: zapisuje serwer MCP przy każdym wywołaniu) i jeden stempel zmian, po którym przeglądarka wie,
 // że ma się odświeżyć.
 import type { BridgeRun, RunStep } from "./repo";
+import { agentOfModel } from "./agent/runner";
+import { AGENT_LABELS } from "./schema";
 
 export type Activity = { text: string; detail: string | null };
 
 // narzędzia konektora Task Hub: zdanie po polsku, od czasownika
 const MCP: Record<string, string> = {
   list_work: "sprawdza, co czeka", get_task: "czyta zadanie", get_rules: "czyta zasady pracy", list_rules: "czyta zasady pracy", add_steps: "rozpisuje kroki",
-  start_step: "zaczyna krok", complete_step: "zamyka krok", leave_step: "oddaje krok", skip_step: "zamyka zbędny krok", reopen_step: "otwiera krok ponownie", set_blocks: "układa kartkę kroku", add_facts: "zapisuje fakty",
+  start_step: "zaczyna krok", complete_step: "zamyka krok", leave_step: "oddaje krok", skip_step: "zamyka zbędny krok", reopen_step: "otwiera krok ponownie", set_blocks: "układa kartkę kroku", check_step: "sprawdza krok", add_facts: "zapisuje fakty",
   add_snapshot: "zapisuje migawkę", ask_question: "zadaje Ci pytanie", reply_chat: "odpowiada w rozmowie", update_task: "poprawia zadanie", update_step: "poprawia krok",
   create_task: "zakłada zadanie", get_attachment: "ogląda załącznik", describe_attachment: "opisuje załącznik", list_connections: "sprawdza połączenia",
   list_tasks: "przegląda zadania", list_projects: "przegląda projekty", list_companies: "przegląda firmy", day_work: "zbiera pracę z dnia", search_history: "sprawdza wcześniejsze decyzje", create_project: "zakłada projekt", add_rule: "zapisuje zasadę", update_rule: "poprawia zasadę",
@@ -37,12 +39,12 @@ export function activityText(note: string | null | undefined): Activity | null {
 
 // to, co mostek robi teraz, w kształcie dla kafelka i panelu; null, gdy nie ma otwartego biegu.
 // steps: kroki, których bieg dotknął (świecą na kanwie); stoppable: bieg pracy v2, który Piotr może zatrzymać w Task Hub
-export type LiveActivity = { text: string; detail: string | null; since: string; stepId: string | null; taskId: string | null; bridge: string; runId?: string; kind?: "work" | "send"; steps?: Record<string, RunStep>; stoppable?: boolean; item?: string | null };
+export type LiveActivity = { text: string; detail: string | null; since: string; stepId: string | null; taskId: string | null; bridge: string; runId?: string; kind?: "work" | "send"; steps?: Record<string, RunStep>; stoppable?: boolean; item?: string | null; who?: string };
 // bieg zatrzymany w Task Hub (stopAt) już nie pracuje, choć aplikacja na Macu jeszcze nie zgłosiła końca
 export function liveActivity(run: BridgeRun | null | undefined): LiveActivity | null {
   if (!run || run.endedAt || run.stopAt) return null;
   const a = activityText(run.note) ?? { text: "pracuje", detail: null };
-  return { text: a.text, detail: a.detail, since: run.startedAt, stepId: run.stepId, taskId: run.taskId ?? run.lockTask ?? null, bridge: run.bridge, runId: run.id, kind: run.kind ?? "work", steps: run.steps ?? {}, stoppable: !!run.stoppable, item: run.item ?? null };
+  return { text: a.text, detail: a.detail, since: run.startedAt, stepId: run.stepId, taskId: run.taskId ?? run.lockTask ?? null, bridge: run.bridge, runId: run.id, kind: run.kind ?? "work", steps: run.steps ?? {}, stoppable: !!run.stoppable, item: run.item ?? null, who: AGENT_LABELS[agentOfModel(run.model)] };
 }
 // czynność z numerem kroku, nad którym trwa („układa kartkę kroku 03”); na kafelku tego kroku słowo „kroku” odpada
 export const nowText = (a: Pick<LiveActivity, "text">, idx: number | null) => (idx && / kroku$/.test(a.text) ? `${a.text} ${String(idx).padStart(2, "0")}` : a.text);

@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { createHash, randomBytes } from "node:crypto";
 import { sql } from "./db";
-import { type Company, type Connection, Blocks, type Block, type Fact, type Project, type Question, type Rule, type Step, type Task, type TimeSample, appOfLabel, isOwnerStep, normalizeTool, toolLabel } from "./schema";
+import { type Company, type Connection, Blocks, type Block, type Fact, type Project, type Question, type Rule, type Step, type Task, type TimeSample, agentKey, appOfLabel, isOwnerStep, normalizeTool, toolLabel } from "./schema";
 import { agentMinOf, elapsedSec, Q, roundQ, spentMin } from "./time";
 import { isHttpUrl, sanitizeBlocks } from "./safeurl";
 import { approvalSig, approvalValid, draftOf, draftsOf, isGitDraft, isSendable, shownSig, wasSent, withRows, type Draft, type SheetRows } from "./agent/approval";
@@ -262,6 +262,7 @@ function rowToStep(r: Row, deps: string[]): Step {
     workLevel: (r.workLevel as string) ?? null, modelPick: (r.modelPick as string) ?? null, escalation: Number(r.escalation ?? 0),
     lastRun: (r.lastRun as Step["lastRun"]) ?? null, cloud: (r.cloud as Step["cloud"]) ?? null, waitFor: (r.waitFor as string) ?? null,
     leftAt: iso(r.leftAt), need: (r.need as Step["need"]) ?? null,
+    agent: agentKey(r.agent), checkBy: agentKey(r.checkBy), check: (r.check as Step["check"]) ?? null,
     due: dateStr(r.due), dueKind: parseDueKind(r.dueKind), repeat: parseRepeat(r.repeat),
   };
 }
@@ -270,16 +271,16 @@ function rowToTask(r: Row, steps: Step[], deps: string[]): Task {
     id: r.id as string, ownerId: r.ownerId as string, projectId: (r.projectId as string) ?? null, title: r.title as string, titleOriginal: (r.titleOriginal as string) ?? null, summary: (r.summary as string) ?? "",
     source: (r.source as string) ?? "", level: Number(r.level), due: dateStr(r.due), dueKind: parseDueKind(r.dueKind), repeat: parseRepeat(r.repeat), doneAt: iso(r.doneAt), deletedAt: iso(r.deletedAt),
     noteText: (r.noteText as string) ?? null, noteSummary: (r.noteSummary as string) ?? null, noteAt: iso(r.noteAt),
-    pos: (r.pos as { x: number; y: number }) ?? null, lane: (r.lane as string) ?? null, createdAt: iso(r.createdAt) as string, dependsOn: deps, steps,
+    pos: (r.pos as { x: number; y: number }) ?? null, lane: (r.lane as string) ?? null, agent: agentKey(r.agent), createdAt: iso(r.createdAt) as string, dependsOn: deps, steps,
   };
 }
 // kolumny do odczytu zadań i kroków: bez `search` (tsvector, sam tekst drugi raz) i bez `blocks_prev` (cała poprzednia kartka, tylko do „Cofnij”),
 // bo listy zadań czyta się bardzo często (mostek, puls strony, konektor), a każdy bajt z bazy liczy się do transferu Supabase.
 // Nowa kolumna potrzebna w rowToTask / rowToStep musi trafić też tutaj.
-const TASK_COLS = ["id", "owner_id", "project_id", "title", "title_original", "summary", "source", "level", "due", "due_kind", "repeat", "done_at", "deleted_at", "note_text", "note_summary", "note_at", "pos", "lane", "created_at"];
+const TASK_COLS = ["id", "owner_id", "project_id", "title", "title_original", "summary", "source", "level", "due", "due_kind", "repeat", "done_at", "deleted_at", "note_text", "note_summary", "note_at", "pos", "lane", "agent", "created_at"];
 const STEP_COLS = ["id", "task_id", "position", "title", "detail", "tool", "status", "prev_status", "needs_approval", "est_min", "spent_sec", "spent_manual", "spent_at", "link", "handoff_at", "done_at",
   "report", "output", "review", "blocks", "blocks_at", "logged", "pos", "connection_id", "file_path", "approved_at", "approved_sig", "send_started_at", "agent_sec", "agent_started_at", "done_by",
-  "agent_at", "opened_at", "work_level", "model_pick", "escalation", "last_run", "cloud", "wait_for", "left_at", "approval", "need", "attachment_ids", "due", "due_kind", "repeat"];
+  "agent_at", "opened_at", "work_level", "model_pick", "escalation", "last_run", "cloud", "wait_for", "left_at", "approval", "need", "attachment_ids", "due", "due_kind", "repeat", "agent", "check_by", "check"];
 const taskCols = () => sql()(TASK_COLS);
 
 // kroki zamkniętych zadań (zrobione albo w koszu) to ~80% wagi kroków, a na liście potrzeba z nich tylko tytułu i stanu:
@@ -340,14 +341,14 @@ export async function getTask(ownerId: string, id: string): Promise<Task | null>
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   return (await memTasks(ownerId, id))[0]?.task ?? null;
 }
-export type NewStep = { title: string; detail?: string; tool?: string; needsApproval?: boolean; estMin?: number; link?: string; dependsOn?: string[] /* indeksy lub id */; connectionId?: string | null; workLevel?: string | null; attachmentIds?: string[] | null };
-export type NewTask = { title: string; summary?: string; source?: string; level?: number; due?: string | null; dueKind?: DueKind; repeat?: Repeat | null; projectId?: string | null; steps?: NewStep[]; dependsOn?: string[] };
+export type NewStep = { title: string; detail?: string; tool?: string; needsApproval?: boolean; estMin?: number; link?: string; dependsOn?: string[] /* indeksy lub id */; connectionId?: string | null; workLevel?: string | null; attachmentIds?: string[] | null; agent?: string | null; checkBy?: string | null };
+export type NewTask = { title: string; summary?: string; source?: string; level?: number; due?: string | null; dueKind?: DueKind; repeat?: Repeat | null; projectId?: string | null; steps?: NewStep[]; dependsOn?: string[]; agent?: string | null };
 
 export async function createTask(ownerId: string, input: NewTask): Promise<Task> {
   // projekt z treści: gdy nikt go nie podał, a tytuł, cel albo źródło wymienia nazwę projektu, zadanie dostaje go od razu (także bez agenta, gdy mostek stoi)
   const projectId = input.projectId ?? guessProject([input.title, input.summary, input.source].filter(Boolean).join("\n"), await listProjects(ownerId))?.id ?? null;
-  const [t] = await sql()`insert into tasks (owner_id, project_id, title, summary, source, level, due, due_kind, repeat)
-    values (${ownerId}, ${projectId}, ${input.title.slice(0, 200)}, ${input.summary ?? ""}, ${input.source ?? ""}, ${input.level ?? 3}, ${input.due ?? null}, ${input.dueKind ?? "by"}, ${input.repeat ? sql().json(input.repeat) : null}) returning id`;
+  const [t] = await sql()`insert into tasks (owner_id, project_id, title, summary, source, level, due, due_kind, repeat, agent)
+    values (${ownerId}, ${projectId}, ${input.title.slice(0, 200)}, ${input.summary ?? ""}, ${input.source ?? ""}, ${input.level ?? 3}, ${input.due ?? null}, ${input.dueKind ?? "by"}, ${input.repeat ? sql().json(input.repeat) : null}, ${agentKey(input.agent)}) returning id`;
   const id = t.id as string;
   if (input.dependsOn?.length) await sql()`insert into task_dependencies ${sql()(input.dependsOn.map((d) => ({ task_id: id, depends_on_id: d })))} on conflict do nothing`;
   if (input.steps?.length) await addSteps(id, input.steps);
@@ -363,8 +364,8 @@ export async function addSteps(taskId: string, steps: NewStep[], opts: { before?
   let pos = bef ? Number(bef.position) : Number(n);
   const created: { id: string }[] = [];
   for (const s of steps) {
-    const [r] = await sql()`insert into steps (task_id, position, title, detail, tool, needs_approval, est_min, link, connection_id, work_level, attachment_ids)
-      values (${taskId}, ${pos++}, ${s.title.slice(0, 200)}, ${s.detail ?? ""}, ${normalizeTool(s.tool)}, ${!!s.needsApproval && normalizeTool(s.tool) !== "file"}, ${roundQ(s.estMin ?? Q)}, ${isHttpUrl(s.link) ? s.link.trim() : null}, ${s.connectionId ?? null}, ${normalizeLevel(s.workLevel)}, ${s.attachmentIds ? pgArr(s.attachmentIds) : null}::uuid[]) returning id`;
+    const [r] = await sql()`insert into steps (task_id, position, title, detail, tool, needs_approval, est_min, link, connection_id, work_level, attachment_ids, agent, check_by)
+      values (${taskId}, ${pos++}, ${s.title.slice(0, 200)}, ${s.detail ?? ""}, ${normalizeTool(s.tool)}, ${!!s.needsApproval && normalizeTool(s.tool) !== "file"}, ${roundQ(s.estMin ?? Q)}, ${isHttpUrl(s.link) ? s.link.trim() : null}, ${s.connectionId ?? null}, ${normalizeLevel(s.workLevel)}, ${s.attachmentIds ? pgArr(s.attachmentIds) : null}::uuid[], ${agentKey(s.agent)}, ${agentKey(s.checkBy)}) returning id`;
     created.push({ id: r.id as string });
   }
   // zależności: "n2" / indeks w tej paczce albo id istniejącego kroku
@@ -395,7 +396,7 @@ export async function addSteps(taskId: string, steps: NewStep[], opts: { before?
   const deps = await sql()`select * from step_dependencies where step_id in ${sql()(created.map((c) => c.id))}`;
   return rows.map((r) => rowToStep(r, deps.filter((d) => d.stepId === r.id).map((d) => d.dependsOnId as string)));
 }
-export type TaskPatch = Partial<{ title: string; titleOriginal: string | null; summary: string; source: string; level: number; due: string | null; dueKind: DueKind; repeat: Repeat | null; projectId: string | null; pos: { x: number; y: number } | null; lane: string | null; deletedAt: string | null; noteText: string | null; noteSummary: string | null }>;
+export type TaskPatch = Partial<{ title: string; titleOriginal: string | null; summary: string; source: string; level: number; due: string | null; dueKind: DueKind; repeat: Repeat | null; projectId: string | null; pos: { x: number; y: number } | null; lane: string | null; agent: string | null; deletedAt: string | null; noteText: string | null; noteSummary: string | null }>;
 // firma zadania (przez projekt): od niej zależy konto wysyłki kroku bez wskazanego połączenia
 const taskCompany = async (ownerId: string, id: string): Promise<string | null> =>
   ((await sql()`select p.company_id from tasks t left join projects p on p.id = t.project_id where t.id = ${id} and t.owner_id = ${ownerId}`)[0]?.companyId as string) ?? null;
@@ -419,6 +420,7 @@ export async function updateTask(ownerId: string, id: string, patch: TaskPatch):
   if (patch.projectId !== undefined) p.project_id = patch.projectId;
   if (patch.pos !== undefined) p.pos = patch.pos === null ? null : sql().json(patch.pos);
   if (patch.lane !== undefined) p.lane = patch.lane;
+  if (patch.agent !== undefined) p.agent = agentKey(patch.agent);
   if (patch.deletedAt !== undefined) p.deleted_at = patch.deletedAt;
   if (patch.noteText !== undefined) { p.note_text = patch.noteText; p.note_at = new Date(); }
   if (patch.noteSummary !== undefined) p.note_summary = patch.noteSummary;
@@ -439,7 +441,7 @@ export async function purgeTask(ownerId: string, id: string): Promise<void> {
   await sql()`delete from tasks where id = ${id} and owner_id = ${ownerId}`;
 }
 
-export type StepPatch = Partial<{ title: string; detail: string; tool: string; status: Step["status"]; prevStatus: string | null; needsApproval: boolean; estMin: number; spentSec: number; spentManual: boolean; link: string | null; doneAt: string | null; handoffAt: string | null; report: string | null; output: string; review: Record<string, unknown> | null; blocks: Block[] | null; position: number; logged: boolean; pos: { x: number; y: number } | null; connectionId: string | null; filePath: string | null; agentSec: number; agentStartedAt: string | null; doneBy: "owner" | "agent" | null; workLevel: string | null; modelPick: string | null; attachmentIds: string[] | null; due: string | null; dueKind: DueKind; repeat: Repeat | null }>;
+export type StepPatch = Partial<{ title: string; detail: string; tool: string; status: Step["status"]; prevStatus: string | null; needsApproval: boolean; estMin: number; spentSec: number; spentManual: boolean; link: string | null; doneAt: string | null; handoffAt: string | null; report: string | null; output: string; review: Record<string, unknown> | null; blocks: Block[] | null; position: number; logged: boolean; pos: { x: number; y: number } | null; connectionId: string | null; filePath: string | null; agentSec: number; agentStartedAt: string | null; doneBy: "owner" | "agent" | null; workLevel: string | null; modelPick: string | null; attachmentIds: string[] | null; due: string | null; dueKind: DueKind; repeat: Repeat | null; agent: string | null; checkBy: string | null; check: Step["check"] }>;
 const parseBlocks = (v: unknown): Block[] | null => { if (!v) return null; const p = Blocks.safeParse(v); return p.success ? p.data : null; };
 const isApproved = (b: Block) => b.type === "draft" && b.status === "approved";
 const demote = (blocks: Block[]) => blocks.map((b): Block => (b.type === "draft" && b.status === "approved" ? { ...b, status: "proposed" } : b));
@@ -483,6 +485,9 @@ async function writeStep(id: string, patch: StepPatch, opts: { sent?: boolean } 
   if (patch.doneAt !== undefined) p.done_at = patch.doneAt;
   if (patch.report !== undefined) p.report = patch.report;
   if (patch.output !== undefined) p.output = patch.output;
+  if (patch.agent !== undefined) p.agent = agentKey(patch.agent);
+  if (patch.checkBy !== undefined) p.check_by = agentKey(patch.checkBy);
+  if (patch.check !== undefined) p.check = patch.check === null ? null : sql().json(patch.check as never);
   if (patch.review !== undefined) p.review = patch.review === null ? null : sql().json(patch.review as never);
   // zgoda Piotra trzyma się treści szkicu, stanu „czeka na wysyłkę”, narzędzia i połączenia; zmiana któregoś z nich ją kasuje
   const watch = patch.blocks !== undefined || patch.status !== undefined || patch.tool !== undefined || patch.connectionId !== undefined;

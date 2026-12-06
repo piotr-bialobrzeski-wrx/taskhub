@@ -46,7 +46,7 @@ export async function GET(req: Request) {
   const q = new URL(req.url).searchParams;
   const meta: Record<string, string> = {};
   // codex: stan Codex CLI na Macu (ready, auth, missing; aplikacja 0.1.20+), od niego zależy, czy przełącznik GPT kieruje tam pracę
-  for (const k of ["host", "runner", "state", "until", "v", "codex", "par"]) { const v = q.get(k); if (v) meta[k] = v.slice(0, 120); }
+  for (const k of ["host", "runner", "state", "until", "v", "codex", "local", "par"]) { const v = q.get(k); if (v) meta[k] = v.slice(0, 120); }
   if (meta.state && meta.state !== "check" && !meta.until) meta.until = "";   // stary termin po limicie nie zostaje w meta, gdy mostek już go nie zgłasza
   const mv = JSON.stringify(meta), pm = lastMeta.get(a.tokenId);
   if (!pm || pm.v !== mv || Date.now() - pm.at >= ONCE_MS) { await repo.bridgeSeen(a.tokenId, meta); lastMeta.set(a.tokenId, { v: mv, at: Date.now() }); }

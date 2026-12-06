@@ -102,8 +102,9 @@ struct SettingsView: View {
                 Text("Mostek pyta Task Hub co kilkanaście sekund (bez tokenów) i uruchamia Claude Code tylko wtedy, gdy czeka praca. Gdy Mac śpi, pracę przejmuje automat co godzinę.")
                     .font(.system(size: 11.5)).foregroundColor(Theme.sub)
             }
-            Section("Codex: GPT zamiast Claude") {
+            Section("Codex: GPT i agent lokalny") {
                 LabeledContent("Stan") { Text(codexLine).lineLimit(2) }
+                LabeledContent("Agent lokalny") { Text(bridge.localReady == nil ? "jeszcze nie sprawdzony" : bridge.localNote).lineLimit(2) }
                 LabeledContent("Codex CLI") {
                     HStack(spacing: 8) {
                         Text(codexPath).lineLimit(1).truncationMode(.middle)
@@ -112,7 +113,7 @@ struct SettingsView: View {
                         Button("Sprawdź") { Task { @MainActor in await bridge.refreshCodex(force: true) } }
                     }
                 }
-                Text("Gdy w Task Hub wybierzesz w pigułce „Agent” opcję GPT, mostek uruchamia Codex na Twoim koncie ChatGPT (bez klucza API) zamiast Claude Code. Zaloguj się raz w Terminalu: codex login, „Sign in with ChatGPT”. Przełączanie nie wylogowuje ani Claude, ani Codex. Kroki z aplikacjami z konta Claude, kodem i plikami robi dalej Claude.")
+                Text("Domyślnie pracuje Claude. Gdy poprosisz w zadaniu o GPT, mostek uruchamia Codex na Twoim koncie ChatGPT (bez klucza API); zaloguj się raz w Terminalu: codex login, „Sign in with ChatGPT”. Agent lokalny to ten sam Codex z darmowym modelem z Ollamy, bez internetu. Kroki z aplikacjami z konta Claude, kodem i plikami robi zawsze Claude.")
                     .font(.system(size: 11.5)).foregroundColor(Theme.sub)
             }
             Section("Foldery z kodem") {

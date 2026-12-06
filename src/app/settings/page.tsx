@@ -7,17 +7,18 @@ import { requireOwner, appUrl } from "@/lib/session";
 import * as repo from "@/lib/repo";
 import { availableProviders } from "@/lib/ai";
 import { searchIndex } from "@/lib/search";
-import { codexStateOf, gptModelOf, runnerOf } from "@/lib/agent/runner";
+import { agentBarOf, codexStateOf, gptModelOf, localModelOf, localStateOf, type AgentBar } from "@/lib/agent/runner";
+import { AGENTS, AGENT_LABELS, type AgentKey } from "@/lib/schema";
 import { fmtTime } from "@/lib/canvas/vm";
 import { PendingButton } from "@/components/Pending";
 import { TokenForm } from "@/components/TokenForm";
 import { CopyButton } from "@/components/CopyButton";
-import { ClientGuide, GptModelField, ModelLevels, ProviderPicker } from "@/components/SettingsBits";
+import { ClientGuide, GptModelField, LocalModelField, ModelLevels, ProviderPicker } from "@/components/SettingsBits";
 import { activeLimits, EFFORT_LABELS, EFFORTS, LEVEL_HINTS, LEVEL_LABELS, LEVELS, modelConfig, modelLabel, runLabel } from "@/lib/agent/models";
 import { ConnectionsPanel, EngineConfig } from "@/components/ConnectionsPanel";
 import { HashOpener, PageBar } from "@/components/PageBar";
 import { Icon } from "@/components/canvas/ui";
-import { createBridgeToken, createToken, revokeToken, saveGptModel, saveModelLevel, saveSettings } from "../actions";
+import { createBridgeToken, createToken, revokeToken, saveGptModel, saveLocalModel, saveModelLevel, saveSettings } from "../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -46,13 +47,12 @@ function bridgeLine(b: repo.BridgeStatus): string {
   return `czuwa, sprawdza pracę co kilkanaście sekund (sygnał ${ago(b.seenAt)})`;
 }
 
-// stan wykonawcy w Ustawieniach → Agent (paczka 40): co robi przełącznik i czy Codex na Macu jest gotowy
-const RUNNER_LINE: Record<string, string> = {
-  claude: "Pracę na Macu robi Claude Code.",
-  ready: "Pracę na Macu robi Codex na Twoim koncie ChatGPT; kroki z aplikacjami z konta Claude, kodem i plikami robi Claude.",
-  auth: "Codex na Macu jest wylogowany (w Terminalu: codex login), więc na razie pracuje Claude.",
-  missing: "Na Macu nie ma Codex CLI, więc na razie pracuje Claude.",
-  unknown: "Mac nie zgłosił jeszcze stanu Codex (zaktualizuj aplikację Task Hub na Macu), więc na razie pracuje Claude.",
+// paczka 84: stan agentów w Ustawieniach → Agent: kto jest włączony i czy Mac może go uruchomić
+const AGENT_LINE = (k: AgentKey, bar: AgentBar, codex: string, local: string): string => {
+  if (!bar.on[k]) return "Wyłączony: nie bierze nowej pracy.";
+  if (k === "claude") return "Robi wszystko, o co nie prosisz innego agenta.";
+  if (k === "gpt") return codex === "ready" ? "Gotowy. Robi kroki, o które go poprosisz w zadaniu." : codex === "auth" ? "Codex na Macu jest wylogowany (w Terminalu: codex login), więc kroki dla GPT czekają." : "Na Macu nie ma Codex CLI albo aplikacja jest za stara, więc kroki dla GPT czekają.";
+  return local === "ready" ? "Gotowy. Robi kroki, o które go poprosisz w zadaniu." : "Na Macu nie ma jeszcze Ollamy z modelem, więc kroki dla agenta lokalnego czekają (instrukcja niżej).";
 };
 
 export default async function Settings() {
@@ -65,7 +65,7 @@ export default async function Settings() {
   const when = (iso: string | null) => (iso ? iso.slice(0, 16).replace("T", " ") : "nigdy");
   // dobór modelu: poziomy z ustawień i limity, które jeszcze trwają („limit Fable do 01:00, poziomy z nim pracują na Opusie”)
   const mcfg = modelConfig(o.settings);
-  const runner = runnerOf(o.settings), codex = codexStateOf(bridge.meta);
+  const bar = agentBarOf(o.settings, bridge), codex = codexStateOf(bridge.meta), local = localStateOf(bridge.meta);
   const limits = Object.entries(activeLimits((o.settings as { modelLimits?: unknown }).modelLimits));
   const limitLine = mcfg && limits.length ? limits.map(([m, u]) => {
     const subs = [...new Set(LEVELS.filter((l) => mcfg.levels[l].model === m).map((l) => mcfg.levels[l].fallback).filter((f) => f && !limits.some(([x]) => x === f)))];
@@ -73,7 +73,7 @@ export default async function Settings() {
   }).join(" · ") : null;
   return (
     <main className="page withbar">
-      <PageBar title="Ustawienia" index={index} screen="settings" agent={runnerOf(o.settings)} codex={codexStateOf(bridge.meta)} aiOn={avail.length > 0} />
+      <PageBar title="Ustawienia" index={index} screen="settings" agents={bar} aiOn={avail.length > 0} />
       <HashOpener />
 
       <section className="set" id="agent">
@@ -90,7 +90,8 @@ export default async function Settings() {
               <div className="kv"><span className="k">Mostek</span><span className={"st" + (bridge.alive ? " active" : "")}>{bridge.alive ? "działa" : "nieaktywny"}</span><span className="sub" style={{ flex: 1 }}>{bridgeLine(bridge)}{bridge.name ? ` · ${bridge.name}` : ""}</span></div>
               {limitLine ? <div className="kv"><span className="k">Limit modelu</span><span className="sub" style={{ flex: 1 }}>{limitLine}. Po tej godzinie biegi same wracają na model główny.</span></div> : null}
               <div className="kv"><span className="k">Zapas</span><span className="sub" style={{ flex: 1 }}>{AUTO_TEXT}</span></div>
-              <div className="kv"><span className="k">Wykonawca</span><span className={"st" + (runner === "claude" || codex === "ready" ? " active" : "")}>{runner === "gpt" ? "GPT" : "Claude"}</span><span className="sub" style={{ flex: 1 }}>{RUNNER_LINE[runner === "gpt" ? codex : "claude"]} Przełączasz go w pigułce „Agent” w prawym górnym rogu.</span></div>
+              {AGENTS.map((k) => <div key={k} className="kv"><span className="k">{AGENT_LABELS[k]}</span><span className={"st" + (bar.on[k] && (k === "claude" || bar.ready[k]) ? " active" : "")}>{bar.on[k] ? "włączony" : "wyłączony"}</span><span className="sub" style={{ flex: 1 }}>{AGENT_LINE(k, bar, codex, local)}</span></div>)}
+              <p className="sub" style={{ margin: 0 }}>Włączasz i wyłączasz agentów literami w prawym górnym rogu (C, G, L). Domyślnie wszystko robi Claude. Innego agenta prosisz w zadaniu albo w rozmowie, np. „zrób to przez GPT” albo „zrobi Claude, sprawdzi GPT”.</p>
             </>
           )}
           <div className="kv"><span className="k">Zasady pracy</span><span className="sub" style={{ flex: 1 }}>Jak agent ma działać: ogólne, projektu, narzędzia.</span><Link className="pill" href="/rules">Otwórz zasady</Link></div>
@@ -105,13 +106,25 @@ export default async function Settings() {
           </More> : null}
           <More id="codex" title="GPT (Codex na Macu)">
             <div className="stack">
-              <p className="sub" style={{ margin: 0 }}>Po wybraniu GPT w pigułce „Agent” mostek uruchamia Codex na Twoim koncie ChatGPT zamiast Claude Code. Codex dostaje tylko konektor Task Hub i wyszukiwarkę, więc kroki z aplikacjami z konta Claude (Slack, poczta, ClickUp), z kodem i z plikami na Macu robi dalej Claude. Wysiłek bierze się z poziomu kroku.</p>
+              <p className="sub" style={{ margin: 0 }}>Gdy poprosisz w zadaniu o GPT, mostek uruchamia Codex na Twoim koncie ChatGPT zamiast Claude Code. Codex dostaje tylko konektor Task Hub i wyszukiwarkę, więc kroki z aplikacjami z konta Claude (Slack, poczta, ClickUp), z kodem i z plikami na Macu robi dalej Claude. Wysiłek bierze się z poziomu kroku.</p>
               <ol className="steps">
                 <li>Na Macu zainstaluj Codex CLI (w Terminalu: <code>brew install codex</code> albo <code>npm install -g @openai/codex</code>).</li>
-                <li>Zaloguj się kontem ChatGPT: <code>codex login</code> i wybierz „Sign in with ChatGPT” (bez klucza API). Logowanie zostaje, więc przełączanie Claude i GPT go nie rusza.</li>
+                <li>Zaloguj się kontem ChatGPT: <code>codex login</code> i wybierz „Sign in with ChatGPT” (bez klucza API). Logowanie zostaje, więc włączanie i wyłączanie agentów go nie rusza.</li>
                 <li>W aplikacji Task Hub na Macu: Ustawienia → Codex pokazuje stan; „Sprawdź teraz” odświeża go od razu.</li>
               </ol>
               <div className="kv"><span className="k">Model GPT</span><GptModelField value={gptModelOf(o.settings)} action={saveGptModel} /></div>
+            </div>
+          </More>
+          <More id="local" title="Agent lokalny (model na Macu bez internetu)">
+            <div className="stack">
+              <p className="sub" style={{ margin: 0 }}>Agent lokalny to darmowy model, który działa na Twoim Macu przez Ollamę. Mostek uruchamia go przez Codex, tylko z konektorem Task Hub. Jest wolniejszy i słabszy niż Claude, więc nadaje się do prostych kroków, o które go poprosisz.</p>
+              <ol className="steps">
+                <li>Pobierz Ollamę ze strony <a href="https://ollama.com/download" target="_blank" rel="noreferrer">ollama.com/download</a>, otwórz plik i przeciągnij aplikację do Aplikacji. Uruchom ją raz.</li>
+                <li>W Terminalu pobierz model: <code>ollama pull {localModelOf(o.settings)}</code> (kilkanaście GB, raz).</li>
+                <li>Potrzebny jest też Codex CLI z sekcji wyżej (logowanie kontem ChatGPT nie jest potrzebne do modelu lokalnego).</li>
+                <li>Włącz literę L w prawym górnym rogu. Aplikacja na Macu sama sprawdzi, czy Ollama działa.</li>
+              </ol>
+              <div className="kv"><span className="k">Model lokalny</span><LocalModelField value={localModelOf(o.settings)} action={saveLocalModel} /></div>
             </div>
           </More>
           <More id="bridge" title="Jak uruchomić mostek na komputerze (praca od razu, jak w Project Hub)">

@@ -30,6 +30,16 @@ export function GptModelField({ value, action }: { value: string; action: (fd: F
   );
 }
 
+// model agenta lokalnego (paczka 84): nazwa modelu z Ollamy, np. gpt-oss:20b
+export function LocalModelField({ value, action }: { value: string; action: (fd: FormData) => Promise<void> }) {
+  return (
+    <form action={action} className="row" style={{ gap: "var(--s-3)", flex: 1 }}>
+      <input className="in" name="localModel" aria-label="Model lokalny" defaultValue={value} placeholder="gpt-oss:20b" maxLength={64} spellCheck={false} autoComplete="off" style={{ maxWidth: 360 }} />
+      <button className="pill" type="submit">Zapisz</button>
+    </form>
+  );
+}
+
 const CLIENTS = [
   { key: "claude", name: "Aplikacja Claude" },
   { key: "code", name: "Claude Code" },

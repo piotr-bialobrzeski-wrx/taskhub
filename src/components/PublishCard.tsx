@@ -255,7 +255,7 @@ export function PublishCard({ t, s, mode, aiOn, ownerName, link, connections, co
       ) : mode === "sending" ? (
         <div className="actions">
           {waitsOn.length ? <span className="working" title="Zatwierdzone; wyśle się samo, gdy skończą się kroki przed nim">Zatwierdzone · wyśle po kroku {waitsOn.join(", ")}</span>
-            : activity ? <Activity text={activity.text} detail={activity.detail} since={activity.since} who="Claude" big />
+            : activity ? <Activity text={activity.text} detail={activity.detail} since={activity.since} who={activity.who ?? "Claude"} big />
             : <span className="working" title="Claude wysyła zatwierdzoną treść przez konektor; krok zamknie się sam"><span className="pulse" />Claude {isPrompt || isCommit0 ? "pracuje" : "wysyła"}{s.handoffAt ? ` od ${fmtTime(s.handoffAt)}` : ""}</span>}
           <form action={backToTodo.bind(null, t.id, s.id)}><PendingButton className="btn" title="Wstrzymaj wysyłkę; szkic zostaje" busy="Zatrzymuję…"><Icon k="stop" size={11} sw={2} /> Zatrzymaj</PendingButton></form>
         </div>

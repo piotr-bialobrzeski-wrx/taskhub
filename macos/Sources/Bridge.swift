@@ -75,6 +75,8 @@ final class Bridge: ObservableObject {
     private(set) var slots: [RunSlot] = []
     @Published private(set) var codexState: CodexCLI.State? = nil   // nil = jeszcze nie sprawdzone
     @Published private(set) var codexNote = ""
+    @Published private(set) var localReady: Bool? = nil   // paczka 84: agent lokalny (Ollama z modelem); nil = jeszcze nie sprawdzone
+    @Published private(set) var localNote = ""
     private var claudeCheckAt: Date? = nil
     private var claudeOut = false   // ostatni bieg albo próba Claude Code skończyły się wylogowaniem (paczka 73)
 
@@ -435,6 +437,7 @@ final class Bridge: ObservableObject {
         ]
         // stan Codex (paczka 40): od niego Task Hub zależy, czy przełącznik GPT kieruje pracę do Codex
         if let c = codexState { items.append(URLQueryItem(name: "codex", value: c.rawValue)) }
+        if let l = localReady { items.append(URLQueryItem(name: "local", value: l ? "ready" : "missing")) }   // paczka 84
         if let u = until { items.append(URLQueryItem(name: "until", value: ISO8601DateFormatter().string(from: u))) }
         items.append(URLQueryItem(name: "par", value: String(par)))   // paczka 75: ile biegów naraz
         var c = URLComponents()
@@ -495,6 +498,8 @@ final class Bridge: ObservableObject {
             if codexState != .missing { Log.write("Codex: nie ma go na tym Macu") }
             codexState = .missing
             codexNote = "nie znaleziono Codex CLI"
+            localReady = false   // paczka 84: agent lokalny też chodzi przez Codex
+            localNote = "potrzebny Codex CLI"
             return
         }
         var (st, note) = await CodexCLI.loginState(bin)
@@ -503,6 +508,11 @@ final class Bridge: ObservableObject {
         if st != codexState { Log.write("Codex: \(note)") }
         codexState = st
         codexNote = note
+        // paczka 84: agent lokalny (Ollama) sprawdzany razem z Codex
+        let lo = await CodexCLI.ollamaState()
+        if lo.ready != localReady { Log.write("Agent lokalny: \(lo.note)") }
+        localReady = lo.ready
+        localNote = lo.note
     }
 
     // koniec biegu w Task Hub; osobne zadanie, żeby zgłoszenie wyszło także po wyłączeniu mostka (anulowana pętla)
@@ -661,14 +671,15 @@ final class Bridge: ObservableObject {
         }
         let maxMin = (j["maxMinutes"] as? Int) ?? (kind == .send ? 10 : 45)
         let viaCodex = kind == .work && (j["runner"] as? String) == "codex"
+        let who = viaCodex ? ((j["local"] as? Bool) == true ? "Lokalny" : "GPT") : "Claude"   // paczka 84
         let it = j["item"] as? [String: Any]   // paczka 75: pozycja kolejki tego biegu
         let title = ((j["step"] as? [String: Any])?["title"] as? String) ?? (it?["taskTitle"] as? String) ?? ""
         let app = ((j["target"] as? [String: Any])?["app"] as? String) ?? ""
         let git = kind == .send ? (j["git"] as? [String: Any]) : nil
         let label: String
         let modelText = (j["modelLabel"] as? String) ?? ""   // „Opus · wysoki” albo „limit Fable do 01:00, pracuję na Opusie”
-        if kind == .work, it != nil { label = (viaCodex ? "GPT" : "Claude") + ": " + (title.isEmpty ? "praca" : title) + (modelText.isEmpty ? "" : " (\(modelText))") }
-        else if kind == .work { label = (viaCodex ? "GPT" : "Claude") + " pracuje nad zadaniami" + (modelText.isEmpty ? "" : " (\(modelText))") }
+        if kind == .work, it != nil { label = who + ": " + (title.isEmpty ? "praca" : title) + (modelText.isEmpty ? "" : " (\(modelText))") }
+        else if kind == .work { label = who + " pracuje nad zadaniami" + (modelText.isEmpty ? "" : " (\(modelText))") }
         else if let g = git { label = (g["publish"] is String ? "Publikacja prototypu: " : "Commit: ") + (title.isEmpty ? "zatwierdzony szkic" : title) }
         else { label = "Wysyłka" + (app.isEmpty ? "" : " do \(app)") + (title.isEmpty ? "" : ": \(title)") }
 
@@ -850,7 +861,7 @@ final class Bridge: ObservableObject {
         let plan: CodexCLI.Plan
         do {
             plan = try CodexCLI.work(prompt: prompt, mcp: mcp, token: (j["token"] as? String) ?? "", model: ((j["model"] as? String) ?? "").trimmingCharacters(in: .whitespaces),
-                                     effort: (j["effort"] as? String) ?? "", disabled: ((j["disabledTools"] as? [Any]) ?? []).compactMap { $0 as? String })
+                                     effort: (j["effort"] as? String) ?? "", disabled: ((j["disabledTools"] as? [Any]) ?? []).compactMap { $0 as? String }, local: (j["local"] as? Bool) == true)
         } catch {
             sl.planFailed = true
             return ProcessResult(ok: false, text: error.localizedDescription)

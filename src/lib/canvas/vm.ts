@@ -1,8 +1,9 @@
 // Modele kafelków liczone na serwerze: stan, etykiety, teksty czasu i terminu. Klient tylko rysuje.
+import { doerOf, wantedAgent } from "../agent/runner";
 import type { Scored } from "../agent/context";
 import { dueLeftH, isComplete, whyText } from "../priority";
 import { agentMinOf, estOf, fmtMin, remainEst, spentMin, taskAgent, taskEst, taskSpent } from "../time";
-import { doneByOf, isOwnerStep, toolLabel, type Step, type Task } from "../schema";
+import { AGENT_LABELS, agentKey, doneByOf, isOwnerStep, toolLabel, type Step, type Task } from "../schema";
 import { destOf, isSimpleTask, tileDest, tileDestHref, whoDid } from "../stepcard";
 import type { Look, PlanSeg, StepStateKey, StepTile, TaskStateKey, TaskTile } from "@/components/canvas/ui";
 
@@ -152,7 +153,7 @@ export function drawInfo(t: Task, state: TaskStateKey, looks: Look[], questions:
 }
 
 // bieg mostka związany z tym zadaniem: wiersz czynności na kafelku zadania (kanwa główna i kafelek zadania na kanwie kroków)
-export const taskActivity = (taskId: string, live: LiveActivity | null): TaskTile["activity"] => (live && live.taskId === taskId ? { text: onTileText(live.text), detail: live.detail, since: live.since } : null);
+export const taskActivity = (taskId: string, live: LiveActivity | null): TaskTile["activity"] => (live && live.taskId === taskId ? { text: onTileText(live.text), detail: live.detail, since: live.since, who: live.who } : null);
 
 // wiadomości Piotra bez odpowiedzi agenta → krok, przy którym je napisał, i godzina najstarszej (kafelek „Zlecone agentowi”)
 export function stepAsked(pending: { actions: unknown; createdAt: string }[]): Map<string, string> {
@@ -176,7 +177,7 @@ export function stepTile(t: Task, s: Step, all: Task[], live: LiveActivity | nul
   const glow: StepTile["glow"] = now ? "live" : run ? "touched" : null;
   const touched = glow === "touched" && run ? `Claude ${run.what} · ${fmtTime(run.at)}` : null;
   const fresh = !glow && !!s.agentAt && (!s.openedAt || s.agentAt > s.openedAt);
-  const activity = live && now ? { text: onTileText(live.text), detail: live.detail, since: live.since } : null;
+  const activity = live && now ? { text: onTileText(live.text), detail: live.detail, since: live.since, ...(live.who && live.who !== "Claude" ? { who: live.who } : {}) } : null;
   return { id: s.id, idx: t.steps.indexOf(s) + 1, title: s.title, tool: s.tool, toolName: toolLabel(s.tool), state, ...m, dim, glow, touched, fresh, pos: s.pos, dependsOn: s.dependsOn, activity, look: stepLook(s, state, glow === "live", asked) };
 }
 
@@ -194,7 +195,7 @@ export function tileMeta(t: Task, s: Step, state: StepStateKey): { meta: string;
   }
   const deps = s.dependsOn.map((x) => t.steps.findIndex((y) => y.id === x) + 1).filter((n) => n > 0);
   const plan = deps.length ? "Po kroku " + deps.join(", ") : "Start od razu";
-  const time = isOwnerStep(s) ? `~${fmtMin(estOf(s))}${spentMin(s) ? ` / ${fmtMin(spentMin(s))}` : ""}` : `Claude${agentMinOf(s) ? " " + fmtMin(agentMinOf(s)) : ""}`;
+  const time = isOwnerStep(s) ? `~${fmtMin(estOf(s))}${spentMin(s) ? ` / ${fmtMin(spentMin(s))}` : ""}` : `${AGENT_LABELS[doerOf(wantedAgent(s, t), s)]}${agentKey(s.checkBy) ? ` (sprawdzi ${AGENT_LABELS[agentKey(s.checkBy)!]})` : ""}${agentMinOf(s) ? " " + fmtMin(agentMinOf(s)) : ""}`;
   const due = dueOf(s.due ?? null, { kind: s.dueKind, repeat: s.repeat });
   const dueTxt = due ? ` · ${due.text}${due.rep ? " ↻" : ""}` : "";
   return { meta: `${plan} · ${time}${dueTxt}${s.needsApproval ? " · zatw." : ""}`, dest: null, destHref: null };

@@ -65,7 +65,7 @@ export type TaskTile = {
   draw: { min: number; step: string } | null;   // losowanie (paczka 32): Twój następny krok i ile Twojej pracy zostało; null = nic dla Ciebie
 };
 // co mostek robi teraz na tym kafelku (pasek z kropkami): czynność, szczegół (np. polecenie), od kiedy trwa bieg
-export type TileActivity = { text: string; detail: string | null; since: string };
+export type TileActivity = { text: string; detail: string | null; since: string; who?: string };   // who (paczka 84): agent, gdy to nie Claude
 export type StepTile = {
   id: string; idx: number; title: string; tool: string; state: StepStateKey; meta: string;
   dest: string | null;       // dokąd pójdzie albo poszło (wiersz listy); na kafelku to samo siedzi w meta

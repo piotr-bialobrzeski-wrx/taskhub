@@ -1,7 +1,8 @@
 "use server";
 // Akcje serwera dla widoków. Każda sprawdza zalogowanego właściciela; agent nigdy nie usuwa, człowiek może.
 import { modelConfig, normalizeLevel } from "@/lib/agent/models";
-import { gptModelOf, isRunner } from "@/lib/agent/runner";
+import { agentsOf, gptModelOf, localModelOf } from "@/lib/agent/runner";
+import { agentKey } from "@/lib/schema";
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -74,6 +75,13 @@ export async function chat(fd: FormData) {
 export async function splitSimple(taskId: string) {
   const o = await requireOwner();
   await intake(o.id, { typed: "Rozpisz to zadanie na kroki. Obecna czynność zostaje krokiem 01, z moją notatką i czasem; dopisz kolejne kroki po niej.", files: [], taskId, stepId: null });
+  refresh(taskId);
+}
+
+// paczka 84: „Niech poprawi” pod wynikiem sprawdzenia: prośba w rozmowie kroku; robi ją agent, który robi ten krok
+export async function fixAfterCheck(taskId: string, stepId: string) {
+  const o = await requireOwner();
+  await intake(o.id, { typed: "Popraw ten krok według uwag ze sprawdzenia (są na kartce kroku i w get_task przy tym kroku).", files: [], taskId, stepId });
   refresh(taskId);
 }
 
@@ -566,11 +574,22 @@ export async function saveSettings(fd: FormData) {
   revalidatePath("/settings");
 }
 // przełącznik Claude | GPT w pigułce Agent (paczka 40): tylko zwrotnica dla następnych biegów mostka, bez logowania i bez zmian u dostawców
-export async function setAgentRunner(runner: string) {
+// paczka 84: włącznik agenta w pigułce (Claude, GPT, lokalny); wyłączony nie bierze nowej pracy, biegi w toku kończą się normalnie
+export async function setAgentOn(agent: string, on: boolean) {
   const o = await requireOwner();
-  if (!isRunner(runner)) return;
-  await repo.setUserSettings(o.id, { agentRunner: runner });
+  const k = agentKey(agent);
+  if (!k || typeof on !== "boolean") return;
+  const cur = agentsOf(await repo.userSettings(o.id));
+  await repo.setUserSettings(o.id, { agents: { ...cur, [k]: on } });
   revalidatePath("/"); revalidatePath("/settings");
+}
+// model agenta lokalnego (nazwa z Ollamy, np. gpt-oss:20b); pusta = domyślny
+export async function saveLocalModel(fd: FormData) {
+  const o = await requireOwner();
+  const m = str(fd, "localModel");
+  if (m && localModelOf({ localModel: m }) !== m) return;
+  await repo.setUserSettings(o.id, { localModel: m || null });
+  revalidatePath("/settings");
 }
 // model GPT dla Codex: nazwa jako dane (puste = domyślny model Codex); zła nazwa się nie zapisuje
 export async function saveGptModel(fd: FormData) {

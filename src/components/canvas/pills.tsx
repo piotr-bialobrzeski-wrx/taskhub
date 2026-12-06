@@ -5,31 +5,46 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Icon } from "./ui";
 import { PRESETS, type PresetKey } from "@/lib/canvas/presets";
-import { setAgentRunner } from "@/app/actions";
-import { RUNNERS, RUNNER_LABELS, type CodexState, type Runner } from "@/lib/agent/runner";
+import { setAgentOn } from "@/app/actions";
+import type { AgentBar } from "@/lib/agent/runner";
+import { AGENTS, AGENT_LABELS, AGENT_LETTERS, type AgentKey } from "@/lib/schema";
 
-// Agent: przełącznik Claude | GPT (paczka 40). Kieruje pracę mostka na Macu do Claude Code albo do Codex; obaj zostają zalogowani,
-// więc przełączenie nie wymaga logowania. Gdy Codex na Macu nie jest gotowy, pracuje Claude, a podpowiedź mówi dlaczego
-const CODEX_HINT: Record<string, string> = {
-  auth: "Codex na Macu jest wylogowany (w Terminalu: codex login), więc do tego czasu pracuje Claude",
-  missing: "Na Macu nie ma Codex CLI albo aplikacja Task Hub jest za stara, więc do tego czasu pracuje Claude",
-  unknown: "Mac nie zgłosił jeszcze stanu Codex (zaktualizuj aplikację Task Hub na Macu), więc do tego czasu pracuje Claude",
+// Paczka 84: pigułka agentów zamiast przełącznika Claude | GPT. Każda litera to inny agent (C = Claude, G = GPT, L = lokalny model na Macu);
+// klik włącza albo wyłącza mu dostęp do pracy w całym Task Hub. Litera miga, gdy ten agent właśnie pracuje (liczba = ile rzeczy naraz).
+// Domyślnie wszystko robi Claude; GPT i lokalny biorą tylko kroki, o które Piotr ich poprosi w zadaniu.
+const AGENT_HINT: Record<AgentKey, string> = {
+  claude: "Claude robi wszystko, o co nie prosisz innego agenta",
+  gpt: "GPT (Codex na Twoim koncie ChatGPT) robi to, o co go poprosisz w zadaniu, np. „zrób to przez GPT” albo „sprawdzi GPT”",
+  local: "Model na Twoim Macu bez internetu (Ollama) robi to, o co go poprosisz w zadaniu, np. „zrób to lokalnie”",
 };
-export function AgentPill({ agent, codex, aiOn }: { agent: Runner; codex?: CodexState; aiOn: boolean }) {
-  const [cur, setCur] = useState<Runner>(agent);
+const NOT_READY: Record<AgentKey, string> = {
+  claude: "Mac nie odzywa się, więc teraz pracuje tylko Claude w chmurze",
+  gpt: "Codex na Macu nie jest gotowy (w Terminalu: codex login), więc kroki dla GPT czekają",
+  local: "Na Macu nie ma Ollamy z modelem (Ustawienia → Agent lokalny), więc kroki dla agenta lokalnego czekają",
+};
+export function AgentPill({ agents, aiOn }: { agents: AgentBar; aiOn: boolean }) {
+  const [on, setOn] = useState(agents.on);
   const [pending, start] = useTransition();
-  useEffect(() => setCur(agent), [agent]);
-  const pick = (r: Runner) => {
-    if (r === cur || pending) return;
-    setCur(r);
-    start(async () => { try { await setAgentRunner(r); } catch { setCur(agent); } });
+  useEffect(() => setOn(agents.on), [agents.on]);
+  const flip = (k: AgentKey) => {
+    if (pending) return;
+    const v = !on[k];
+    setOn({ ...on, [k]: v });
+    start(async () => { try { await setAgentOn(k, v); } catch { setOn(agents.on); } });
   };
-  const waiting = cur === "gpt" && codex && codex !== "ready" ? CODEX_HINT[codex] : null;
-  const title = aiOn ? "Agent wbudowany w aplikację" : waiting ?? (cur === "gpt" ? "Pracę na Macu robi GPT (Codex na Twoim koncie ChatGPT); kroki z aplikacjami z konta Claude, kodem i plikami robi dalej Claude" : "Pracę na Macu robi Claude (Claude Code na Twojej subskrypcji)");
   return (
-    <div className={"gpill glass" + (waiting ? " agent-wait" : "")} role="radiogroup" aria-label="Agent" title={title}>
-      <span className="agent-label">Agent</span>
-      {RUNNERS.map((r) => <button key={r} type="button" role="radio" aria-checked={cur === r} className={"seg" + (cur === r ? " on" : "")} onClick={() => pick(r)}>{RUNNER_LABELS[r]}</button>)}
+    <div className="gpill glass agents" role="group" aria-label="Agent" title={aiOn ? "Agent wbudowany w aplikację" : undefined}>
+      {AGENTS.map((k) => {
+        const busy = on[k] ? agents.busy[k] : 0;
+        const wait = on[k] && !agents.ready[k] && k !== "claude";
+        const tip = `${AGENT_LABELS[k]}: ${on[k] ? "włączony" : "wyłączony"}${busy ? `, pracuje teraz${busy > 1 ? ` (${busy} rzeczy)` : ""}` : ""}. ${wait ? NOT_READY[k] : AGENT_HINT[k]}. Klik ${on[k] ? "wyłącza" : "włącza"}.`;
+        return (
+          <button key={k} type="button" aria-pressed={on[k]} aria-label={tip} title={tip} onClick={() => flip(k)}
+            className={"ag ag-" + k + (on[k] ? " on" : "") + (busy ? " busy" : "") + (wait ? " wait" : "")}>
+            {AGENT_LETTERS[k]}{busy > 1 ? <sup>{busy}</sup> : null}
+          </button>
+        );
+      })}
     </div>
   );
 }

@@ -291,6 +291,10 @@ export const Step = z.object({
     z.object({ kind: z.literal("claude") }),
   ]).nullable().optional(),
   leftAt: z.string().nullable().optional(),         // agent oddał krok, bo nie dał rady (nie z czekania): kafelek „Potrzebna pomoc” do następnej zmiany stanu        // oddany, bo czeka na ten krok (dowolne zadanie); do jego zrobienia nie wraca do list_work
+  // paczka 84: kto robi krok (null = jak zadanie, domyślnie Claude) i kto go sprawdza po skończeniu (null = nikt); oba tylko na życzenie Piotra
+  agent: z.string().nullable().optional(),
+  checkBy: z.string().nullable().optional(),
+  check: z.object({ by: z.string(), at: z.string(), ok: z.boolean(), notes: z.string() }).nullable().optional(),   // ostatnie sprawdzenie
   lastRun: z.object({ model: z.string().nullable(), effort: z.string().nullable(), at: z.string() }).nullable().optional(),   // „ostatnio: model · wysiłek”
   cloud: z.object({ state: z.enum(["auto", "queued", "rung", "working"]), at: z.string(), msg: z.string().optional(), from: z.string().optional(), rungAt: z.string().optional(), takenAt: z.string().optional(), seenAt: z.string().optional(), failAt: z.string().optional() }).nullable().optional(),   // „Uruchom w chmurze”: kliknięte, odpalone z Maca, wzięte przez chmurę; auto = zlecone w rozmowie, ruszy samo po krokach, na które czeka (paczka 19)
 });
@@ -391,6 +395,7 @@ export const Task = z.object({
   noteSummary: z.string().nullable(),
   noteAt: z.string().nullable(),
   pos: z.object({ x: z.number(), y: z.number() }).nullable(),
+  agent: z.string().nullable().optional(),  // paczka 84: kto robi kroki tego zadania (null = Claude)
   lane: z.string().nullable().optional(),   // pole na kanwie „Pilne i szybkie” ustalone przez asystenta (src/lib/canvas/lanes.ts); null = liczone
   createdAt: z.string(),
   dependsOn: z.array(z.string()),
@@ -486,3 +491,17 @@ export function normalizeTool(input: string | null | undefined, fallback = "manu
 }
 // kroki robione poza aplikacją (hand-off do Claude / Claude Code)
 export const EXTERNAL_TOOLS = new Set(["claudeapp", "code", "cloud"]);
+
+// Paczka 84: agenci, którzy mogą pracować w Task Hub. Domyślnie wszystko robi Claude; GPT (Codex na Macu) tylko na życzenie Piotra.
+// Klucz w bazie (tasks.agent, steps.agent, steps.check_by); null = domyślny (Claude). Agent lokalny = darmowy model w Ollamie na Macu, uruchamiany przez Codex (--oss), bez internetu.
+export const AGENTS = ["claude", "gpt", "local"] as const;
+export type AgentKey = (typeof AGENTS)[number];
+export const AGENT_LABELS: Record<AgentKey, string> = { claude: "Claude", gpt: "GPT", local: "Lokalny" };
+export const AGENT_LETTERS: Record<AgentKey, string> = { claude: "C", gpt: "G", local: "L" };
+export function agentKey(v: unknown): AgentKey | null {
+  const k = typeof v === "string" ? v.trim().toLowerCase() : "";
+  if (k === "claude" || k === "anthropic") return "claude";
+  if (k === "gpt" || k === "codex" || k === "openai" || k === "chatgpt") return "gpt";
+  if (k === "local" || k === "lokalny" || k === "ollama" || k === "oss") return "local";
+  return null;
+}

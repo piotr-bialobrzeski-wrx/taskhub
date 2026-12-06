@@ -1,7 +1,7 @@
 // Kontekst dla agenta: to samo dla agenta w aplikacji, dla klientów MCP i dla promptów hand-off.
 import { LEVEL_LABELS, normalizeLevel } from "./models";
 import { publishFormat } from "../format";
-import { type Company, type Connection, type Project, type Provenance, type Rule, type Sphere, type Step, type Task, type TimeSample, CONNECTION_PROVIDER_LABELS, CONNECTION_STATE_LABELS, DECISION_TITLE_RE, doneByOf, isOwnerStep, sphereOf, toolLabel } from "../schema";
+import { type Company, type Connection, type Project, type Provenance, type Rule, type Sphere, type Step, type Task, type TimeSample, AGENT_LABELS, CONNECTION_PROVIDER_LABELS, agentKey, CONNECTION_STATE_LABELS, DECISION_TITLE_RE, doneByOf, isOwnerStep, sphereOf, toolLabel } from "../schema";
 import { LEVELS, scoreOf, whyText, type Score } from "../priority";
 import { agentMinOf, calibrationText, fmtMin, remainEst, taskAgent, taskSpent, todayISO } from "../time";
 import { rulesFor } from "../repo";
@@ -18,6 +18,15 @@ const cloudNote = (s: Pick<Step, "tool" | "status" | "cloud">): string => {
   return s.cloud.state === "auto" ? " (w chmurze: ruszy sam po swoich krokach)" : " (w chmurze: zlecony, chmura go bierze)";
 };
 export type Scored = { task: Task; score: Score; project: Project | null };
+
+// paczka 84: kto robi krok i kto go sprawdza (tylko gdy Piotr poprosił o innego agenta niż Claude albo o sprawdzenie) i wynik sprawdzenia
+function agentNote(s: Step, t: { agent?: string | null }): string {
+  const want = agentKey(s.agent) ?? agentKey(t.agent);
+  const by = agentKey(s.checkBy);
+  const parts = [want && want !== "claude" ? `robi: ${AGENT_LABELS[want]}` : "", by ? `sprawdza: ${AGENT_LABELS[by]}` : "",
+    s.check ? `sprawdzenie ${AGENT_LABELS[agentKey(s.check.by) ?? "claude"]}: ${s.check.ok ? "bez uwag" : "uwagi: " + s.check.notes.replace(/\s+/g, " ").slice(0, 600)}` : ""].filter(Boolean);
+  return parts.length ? " | " + parts.join(" | ") : "";
+}
 
 export function scoreAll(tasks: Task[], projects: Project[], samples: TimeSample[], now = Date.now()): Scored[] {
   const byId = new Map(projects.map((p) => [p.id, p]));
@@ -146,7 +155,7 @@ OBECNE ZADANIE: priorytet ${t.level}/5 (${LEVELS[cur.score.eff]}${cur.score.why.
 Podsumowanie: ${t.summary || "-"}
 Jak wpadło: ${capText(t.source) || "-"}
 Kroki:
-${t.steps.map((s) => `- [${s.id}] ${s.title} | ${toolKey(s.tool)} | stan: ${s.status}${cloudNote(s)} | po: ${s.dependsOn.join(", ") || "-"}${isOwnerStep(s) ? ` | szacunek ${s.estMin} min` : agentMinOf(s) ? ` | czas Claude'a ${agentMinOf(s)} min` : ""}${s.status === "done" ? ` | zrobił: ${doneByOf(s) === "owner" ? "Piotr" : "Claude"}${consentNote(s)}` : ""}${connLabel(s.connectionId, c.connections)}${s.due || s.repeat ? ` | termin: ${dueText(s.due ?? null, s.dueKind, s.repeat)}` : ""}${s.workLevel && s.tool !== "manual" ? ` | poziom: ${LEVEL_LABELS[normalizeLevel(s.workLevel) ?? "analysis"]}` : ""}${s.detail ? " | " + s.detail.slice(0, 160) : ""}${s.link ? " | link: " + s.link : ""}${s.output ? " | wynik: " + outputText(s) : ""}`).join("\n") || "(brak kroków)"}
+${t.steps.map((s) => `- [${s.id}] ${s.title} | ${toolKey(s.tool)} | stan: ${s.status}${cloudNote(s)} | po: ${s.dependsOn.join(", ") || "-"}${isOwnerStep(s) ? ` | szacunek ${s.estMin} min` : agentMinOf(s) ? ` | czas Claude'a ${agentMinOf(s)} min` : ""}${s.status === "done" ? ` | zrobił: ${doneByOf(s) === "owner" ? "Piotr" : "Claude"}${consentNote(s)}` : ""}${connLabel(s.connectionId, c.connections)}${s.due || s.repeat ? ` | termin: ${dueText(s.due ?? null, s.dueKind, s.repeat)}` : ""}${s.workLevel && s.tool !== "manual" ? ` | poziom: ${LEVEL_LABELS[normalizeLevel(s.workLevel) ?? "analysis"]}` : ""}${agentNote(s, t)}${s.detail ? " | " + s.detail.slice(0, 160) : ""}${s.link ? " | link: " + s.link : ""}${s.output ? " | wynik: " + outputText(s) : ""}`).join("\n") || "(brak kroków)"}
 INNE ZADANIA NA GŁÓWNEJ KANWIE (${others.length}):
 ${others.slice(0, 40).map(brief).join("\n") || "(brak)"}${notesText(c.tasks)}`;
 }
