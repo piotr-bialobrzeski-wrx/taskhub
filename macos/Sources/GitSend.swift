@@ -129,6 +129,17 @@ final class GitSend {
                 return GitResult(ok: false, text: "„\(f)” w bloku zmian to folder, a commit obejmuje tylko pliki z bloku zmian. Popraw blok zmian i zatwierdź szkic ponownie.")
             }
         }
+        // paczka 82: publikacja wymaga czystego katalogu (skrypt odmawia, gdy coś zostało), więc zmiany spoza bloku zmian
+        // zatrzymują wysyłkę jeszcze przed commitem; inaczej commit i push wychodzą, a publikacja pada na „Working tree is not clean”
+        if job.publish != nil {
+            let all = await git(dir, ["status", "--porcelain", "-z", "--untracked-files=all"], seconds: 60, maxText: 4_000_000)
+            guard all.ok else { return GitResult(ok: false, text: "Nie odczytałem stanu plików w \(dir): \(all.text)") }
+            let extra = GitSend.changedPaths(all.text).filter { !job.files.contains($0) }
+            if !extra.isEmpty {
+                let list = extra.prefix(8).joined(separator: ", ") + (extra.count > 8 ? " i \(extra.count - 8) innych" : "")
+                return GitResult(ok: false, text: "blok zmian pomija pliki zmienione w prototypie: \(list). Publikacja potrzebuje ich w commicie, więc nic nie zacommitowałem. Napisz w rozmowie kroku, żeby Claude dopisał je do bloku zmian, i zatwierdź szkic ponownie.")
+            }
+        }
         let start = await git(dir, ["rev-parse", "--verify", "-q", "HEAD"], seconds: 20)
         guard start.ok, !start.text.isEmpty else {
             return GitResult(ok: false, text: "Repozytorium w \(dir) nie ma jeszcze żadnego commita (albo nie odczytałem HEAD). Pierwszy commit zrób sam.")
@@ -199,6 +210,20 @@ final class GitSend {
     // (Cloudflare Pages) z kluczy w .env repozytorium. Uruchamiamy tylko plik, który jest w gicie i nie ma zmian na dysku (agent nie mógł go
     // podmienić przed zgodą). Potem adresy trafiają do PROTOTYPE.md (gdy ten plik jest i nie ma w nim innych zmian), osobnym commitem z pushem.
     static let sharedBranches: Set<String> = ["main", "master", "develop", "dev", "prototypes", "staging", "qa", "production"]
+
+    // ścieżki z `git status --porcelain -z`: „XY ścieżka”, a przy zmianie nazwy (R/C) po niej jeszcze stara ścieżka
+    static func changedPaths(_ out: String) -> [String] {
+        var paths: [String] = []
+        var skip = false
+        for e in out.split(separator: "\0", omittingEmptySubsequences: true) {
+            if skip { skip = false; continue }
+            guard e.count > 3 else { continue }
+            let xy = e.prefix(2)
+            paths.append(String(e.dropFirst(3)))
+            if xy.contains("R") || xy.contains("C") { skip = true }
+        }
+        return paths
+    }
 
     static func validScript(_ s: String) -> Bool {
         validFile(s) && [".mjs", ".js", ".cjs"].contains(where: { s.lowercased().hasSuffix($0) })
