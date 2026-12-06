@@ -11,6 +11,12 @@ const changes = (branch = "piotr-bialobrzeski/prototype/employees-list"): Block 
 const draft = (o: Partial<Draft> = {}): Draft => DraftBlock.parse({ type: "draft", target: { app: "github", action: "publish", where: "simpleroseinc/shiftwow-ui" }, body: "prototype: employees-list snapshot", ...o }) as Draft;
 
 describe("paczka 53: publikacja prototypu", () => {
+  it("paczka 83: publikacja bez plików wypycha zrobione commity i publikuje", () => {
+    const empty: Block = { type: "changes", repo: "simpleroseinc/shiftwow-ui", branch: "piotr-bialobrzeski/prototype/employees-list", files: [] };
+    expect(gitSend([empty], draft())).toMatchObject({ files: [], push: true, publish: "scripts/prototype/publish.mjs" });
+    expect(gitSend([empty], draft({ target: { app: "github", action: "push", where: "simpleroseinc/shiftwow-ui" } } as Partial<Draft>))).toBe("blok zmian nie ma żadnego pliku");
+  });
+
   it("szkic publish to szkic gita z pushem i domyślnym skryptem", () => {
     const d = draft();
     expect(isGitDraft(d, [changes()])).toBe(true);
