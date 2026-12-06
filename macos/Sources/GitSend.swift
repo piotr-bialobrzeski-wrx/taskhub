@@ -71,7 +71,8 @@ final class GitSend {
         guard want.contains("/") else { return GitResult(ok: false, text: "Szkic nie podaje repozytorium w postaci właściciel/nazwa (\(job.repo)).") }
         guard GitSend.validBranch(job.branch) else { return GitResult(ok: false, text: "Nieprawidłowa nazwa gałęzi w szkicu: \(job.branch)") }
         guard !job.message.isEmpty else { return GitResult(ok: false, text: "Szkic commita nie ma opisu.") }
-        guard !job.files.isEmpty else { return GitResult(ok: false, text: "Szkic commita nie ma listy plików.") }
+        // paczka 83: szkic publikacji bez plików = publikacja gałęzi, której commity aplikacja już zrobiła (np. po samym „Zapisz commit”)
+        guard !job.files.isEmpty || job.publish != nil else { return GitResult(ok: false, text: "Szkic commita nie ma listy plików.") }
         if let bad = job.files.first(where: { !GitSend.validFile($0) }) { return GitResult(ok: false, text: "Nieprawidłowa ścieżka pliku w szkicu: \(bad)") }
         if let f = job.files.first(where: { job.diffs[$0] == nil }) {
             return GitResult(ok: false, text: "Task Hub nie podał zatwierdzonego diffu pliku \(f), więc nie sprawdzę, co pójdzie do commita. Zaktualizuj serwer Task Hub i zatwierdź szkic ponownie.")
@@ -148,7 +149,11 @@ final class GitSend {
         var sha = ""
         var resumed = false
         // commit z poprzedniej zgody (wtedy nie udał się push): HEAD zrobiony tutaj, z tymi samymi plikami i diffami, a na dysku nic nowego
-        if made.contains(start.text) {
+        if job.files.isEmpty {
+            // tylko push i publikacja: na dysku nic nowego (sprawdzone wyżej), a push przepuści tylko commity zrobione tu po zgodzie
+            sha = start.text
+            resumed = true
+        } else if made.contains(start.text) {
             let st = await git(dir, ["status", "--porcelain", "-z", "--untracked-files=all", "--"] + job.files, seconds: 60, maxText: 4_000_000)
             var same = false
             if st.ok && st.text.isEmpty { same = await commitProblem(dir, job, start.text) == nil }
@@ -188,7 +193,7 @@ final class GitSend {
             GitSend.saveMade(made)
         }
         let short = String(sha.prefix(7))
-        var summary = "commit \(short) na \(job.branch)" + (resumed ? " (zrobiony przy poprzedniej zgodzie)" : "")
+        var summary = "commit \(short) na \(job.branch)" + (job.files.isEmpty ? " (zapisany wcześniej)" : resumed ? " (zrobiony przy poprzedniej zgodzie)" : "")
         if job.push {
             if let why = await rangeProblem(dir, job.branch, sha, made) {
                 return GitResult(ok: false, text: "\(summary) jest na tym Macu, ale go nie wypchnąłem: \(why)")
