@@ -273,6 +273,35 @@ final class BarTextView: NSTextView {
     }
 }
 
+// paczka 85: pole tekstu zawsze tak szerokie jak widoczne wnętrze paska.
+// NSScrollView() startuje z ramką 0×0, a pole miało 400 pt; autoresizing (.width) dokładał do tych 400 całą szerokość paska,
+// więc tekst zawijał się ~400 pt za prawą krawędzią, a pasek przewijał się w bok do kursora i chował początek każdej linii.
+final class BarScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let doc = documentView else { return }
+        let w = contentView.bounds.width
+        if w > 0, abs(doc.frame.width - w) > 0.5 { doc.setFrameSize(NSSize(width: w, height: doc.frame.height)) }
+        if contentView.bounds.origin.x != 0 {   // przewinięcia w bok nie ma: tekst się zawija, nie wychodzi poza pole
+            contentView.scroll(to: NSPoint(x: 0, y: contentView.bounds.origin.y))
+            reflectScrolledClipView(contentView)
+        }
+    }
+    override func scrollWheel(with e: NSEvent) {
+        if abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) { return }   // gest w bok nie przesuwa tekstu
+        super.scrollWheel(with: e)
+    }
+}
+
+final class BarClipView: NSClipView {
+    // kursor przy długiej linii nie przewija pola w bok
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+        var r = super.constrainBoundsRect(proposed)
+        r.origin.x = 0
+        return r
+    }
+}
+
 struct BarTextField: NSViewRepresentable {
     @ObservedObject var m: QuickBarModel
 
@@ -282,7 +311,11 @@ struct BarTextField: NSViewRepresentable {
         init(_ m: QuickBarModel) { self.m = m }
 
         @MainActor func measure() {
-            guard let tv = tv, let lm = tv.layoutManager, let tc = tv.textContainer, tc.size.width > 1 else { return }
+            guard let tv = tv, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
+            if let clip = tv.enclosingScrollView?.contentView, clip.bounds.width > 0, abs(tv.frame.width - clip.bounds.width) > 0.5 {
+                tv.setFrameSize(NSSize(width: clip.bounds.width, height: tv.frame.height))   // paczka 85: zawijanie w granicach pola
+            }
+            guard tc.size.width > 1 else { return }
             lm.ensureLayout(for: tc)
             let h = ceil(lm.usedRect(for: tc).height + tv.textContainerInset.height * 2)
             let c = min(QuickBarModel.maxText, max(QuickBarModel.minText, h))
@@ -346,8 +379,11 @@ struct BarTextField: NSViewRepresentable {
             tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
         }
 
-        let sv = NSScrollView()
+        let sv = BarScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: QuickBarModel.minText))
+        sv.contentView = BarClipView()
         sv.documentView = tv
+        sv.hasHorizontalScroller = false
+        sv.horizontalScrollElasticity = .none
         sv.drawsBackground = false
         sv.borderType = .noBorder
         sv.hasVerticalScroller = true
