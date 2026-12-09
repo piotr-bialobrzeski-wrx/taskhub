@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { Markdown as MdView } from "@/lib/markdown";
 import { toEditorMd } from "@/lib/format";
+import { safeHref } from "@/lib/safeurl";
 import { editorOut, richExtensions } from "@/lib/richtext";
 
 const I: Record<string, React.ReactNode> = {
@@ -27,6 +28,9 @@ export function RichField({ value, onSave, form, name = "body", placeholder = "T
   const [saving, start] = useTransition();
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState("");
+  // dymek linku (paczka 86): klik w link w treści pokazuje adres i „Otwórz” / „Edytuj” / „Usuń link”; ⌘/Ctrl+klik otwiera od razu
+  const [tip, setTip] = useState<{ href: string; top: number; left: number } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
 
   const save = () => {
     if (!onSave || md === saved.current) return;
@@ -37,11 +41,27 @@ export function RichField({ value, onSave, form, name = "body", placeholder = "T
     immediatelyRender: false,
     extensions: richExtensions(),
     content: toEditorMd(value), contentType: "markdown",
-    editorProps: { attributes: { class: "rf-doc md", "aria-label": label, role: "textbox", "aria-multiline": "true" } },
+    editorProps: {
+      attributes: { class: "rf-doc md", "aria-label": label, role: "textbox", "aria-multiline": "true" },
+      // klik w link: kursor staje jak dotąd (edycja tekstu linku działa), a pod linkiem pojawia się dymek; ⌘/Ctrl+klik otwiera adres w nowej karcie
+      handleClick: (_view, _pos, ev) => {
+        const a = (ev.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+        if (!a) { setTip(null); return false; }
+        const url = safeHref(a.getAttribute("href"));
+        if (ev.metaKey || ev.ctrlKey) { ev.preventDefault(); if (url) window.open(url, "_blank", "noopener,noreferrer"); return true; }
+        const b = box.current?.getBoundingClientRect(), r = a.getBoundingClientRect();
+        // przy linku łamanym na dwie linie dymek idzie pod linię, w którą kliknięto
+        const line = [...a.getClientRects()].find((x) => ev.clientY >= x.top && ev.clientY <= x.bottom) ?? r;
+        if (b) setTip({ href: a.getAttribute("href") ?? "", top: line.bottom - b.top + 4, left: Math.max(8, Math.min(line.left - b.left, b.width - 300)) });
+        return false;
+      },
+      handleKeyDown: (_view, ev) => { if (ev.key === "Escape") setTip(null); return false; },
+    },
     // edytor zapisuje Markdown po swojemu (np. pusta linia po nagłówku): to punkt odniesienia, żeby samo otwarcie nie liczyło się jako zmiana
     onCreate: ({ editor }) => { saved.current = editorOut(editor); setMd(saved.current); setBase(saved.current); },
-    onUpdate: ({ editor }) => { const m = editorOut(editor); setMd(m); setState(m === saved.current ? "idle" : "dirty"); },
-    onBlur: () => { /* zapis po wyjściu z pola: patrz efekt niżej (stan md jest już aktualny) */ setBlurTick((n) => n + 1); },
+    onUpdate: ({ editor }) => { const m = editorOut(editor); setMd(m); setState(m === saved.current ? "idle" : "dirty"); setTip(null); },
+    onSelectionUpdate: ({ editor }) => { if (!editor.isActive("link")) setTip(null); },
+    onBlur: () => { setTip(null); /* zapis po wyjściu z pola: patrz efekt niżej (stan md jest już aktualny) */ setBlurTick((n) => n + 1); },
   });
   const [blurTick, setBlurTick] = useState(0);
   useEffect(() => { if (blurTick) save(); }, [blurTick]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -75,6 +95,10 @@ export function RichField({ value, onSave, form, name = "body", placeholder = "T
     else c.setLink({ href: full }).run();
     setLinkOpen(false);
   };
+  const tipOpen = () => { const u = safeHref(tip?.href); if (u) window.open(u, "_blank", "noopener,noreferrer"); setTip(null); };
+  const tipEdit = () => { if (!editor || !tip) return; editor.chain().focus().extendMarkRange("link").run(); setHref(tip.href); setTip(null); setLinkOpen(true); };
+  const tipRemove = () => { editor?.chain().focus().extendMarkRange("link").unsetLink().run(); setTip(null); };
+  const down = (f: () => void) => (e: React.MouseEvent) => { e.preventDefault(); f(); };   // mousedown bez utraty fokusu pola
   const Btn = ({ k, title, active, onDown, children }: { k: string; title: string; active?: boolean; onDown: (e: React.MouseEvent) => void; children: React.ReactNode }) => (
     <button key={k} type="button" className={"rf-b" + (active ? " on" : "")} title={title} aria-label={title} aria-pressed={!!active} onMouseDown={onDown}>{children}</button>
   );
@@ -102,9 +126,19 @@ export function RichField({ value, onSave, form, name = "body", placeholder = "T
           <button type="button" className="btn" onMouseDown={(e) => { e.preventDefault(); applyLink(); }}>{href.trim() ? "Wstaw" : "Usuń link"}</button>
         </div>
       ) : null}
-      <div className="rf-box" style={{ minHeight }}>
+      <div className="rf-box" ref={box} style={{ minHeight }}>
         {on?.empty ? <span className="rf-ph" aria-hidden="true">{placeholder}</span> : null}
         {editor ? <EditorContent editor={editor} /> : <div className="rf-doc">{value ? <MdView text={value} /> : null}</div>}
+        {tip ? (
+          <div className="rf-tip" role="dialog" aria-label="Link" style={{ top: tip.top, left: tip.left }}>
+            {safeHref(tip.href)
+              ? <a className="rf-tip-url" href={safeHref(tip.href)} target="_blank" rel="noopener noreferrer" title={tip.href} onMouseDown={(e) => e.preventDefault()} onClick={() => setTip(null)}>{tip.href.replace(/^https?:\/\//, "")}</a>
+              : <span className="rf-tip-url" title={tip.href}>{tip.href}</span>}
+            {safeHref(tip.href) ? <button type="button" className="rf-tip-b" onMouseDown={down(tipOpen)}>Otwórz</button> : null}
+            <button type="button" className="rf-tip-b" onMouseDown={down(tipEdit)}>Edytuj</button>
+            <button type="button" className="rf-tip-b" onMouseDown={down(tipRemove)}>Usuń link</button>
+          </div>
+        ) : null}
       </div>
       {form && base !== null && md !== base ? <input type="hidden" name={name} value={md} form={form} readOnly /> : null}
     </div>
