@@ -1122,6 +1122,13 @@ button.hm-s.ok:hover, button.hm-s.ok:focus-visible { text-decoration: underline;
 .rf-doc h2, .md h5 { font-size: 14.5px; font-weight: 650; }
 .rf-doc h3 { font-size: 13.5px; font-weight: 650; }
 .rf-doc a { color: var(--accent); text-decoration: underline; }
+.rf-doc a:hover { cursor: pointer; }
+/* dymek linku w polu z formatowaniem (paczka 86): adres + Otwórz / Edytuj / Usuń link pod klikniętym linkiem */
+.rf-tip { position: absolute; z-index: 3; display: flex; align-items: center; gap: 2px; max-width: min(460px, calc(100% - 16px)); padding: 4px 4px 4px 10px; border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--line), 0 6px 18px rgba(0,0,0,.14); font-size: 12.5px; cursor: default; }
+.rf-tip-url { flex: 1 1 auto; min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); text-decoration: none; margin-right: 6px; }
+.rf-tip-url:hover { text-decoration: underline; }
+.rf-tip-b { flex: none; height: 28px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.rf-tip-b:hover { background: var(--surface-2); }
 .rf-doc code { font-family: var(--font-mono); font-size: 12.5px; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
 .rf-doc pre { font-family: var(--font-mono); font-size: 12.5px; background: var(--surface-2); padding: var(--s-3) var(--s-4); border-radius: 8px; white-space: pre-wrap; }
 /* tabela w edytorze: przewija się w polu, nie rozpycha karty ani strony; listy zadań jak w Markdown; linia pozioma */

@@ -13,8 +13,9 @@ const imgUrl = (u: string) => (isMediaUrl(u) ? u.trim() : null);
 function inline(text: string, key = 0): ReactNode[] {
   const out: ReactNode[] = [];
   // ucieczka (\* daje gwiazdkę), obrazek, link, pogrubienie, kursywa, kod, przekreślenie; kolejność ważna: ![..](..) przed [..](..)
-  // na końcu wzmianka osoby `<@aplikacja:id|Imię Nazwisko>` (src/lib/mention.ts): znacznik osoby zamiast surowego zapisu
-  const re = new RegExp(String.raw`\\([\\\`*_\[\]~|#<>&])|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|\`([^\`]+)\`|~~([^~]+)~~|` + MENTION_SRC, "g");
+  // potem wzmianka osoby `<@aplikacja:id|Imię Nazwisko>` (src/lib/mention.ts): znacznik osoby zamiast surowego zapisu;
+  // na końcu goły adres http(s) jako link (bez kropki czy przecinka na końcu zdania)
+  const re = new RegExp(String.raw`\\([\\\`*_\[\]~|#<>&])|!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|\`([^\`]+)\`|~~([^~]+)~~|` + MENTION_SRC + String.raw`|(https?:\/\/[^\s<>()\[\]"']*[^\s<>()\[\]"'.,;:!?*_~])`, "g");
   let last = 0, m: RegExpExecArray | null, i = 0;
   const txt = (t: string) => { if (t) out.push(decodeEntities(t)); };   // starsze szkice z „&amp;” pokazują „&”
   while ((m = re.exec(text))) {
@@ -22,12 +23,13 @@ function inline(text: string, key = 0): ReactNode[] {
     const k = `${key}-${i++}`;
     if (m[1] !== undefined) out.push(m[1]);
     else if (m[2] !== undefined) { const u = imgUrl(m[3]); out.push(u ? <img key={k} src={u} alt={m[2]} /> : m[0]); }
-    else if (m[4] !== undefined) { const u = safeUrl(m[5]); out.push(u ? <a key={k} href={u} target="_blank" rel="noopener">{decodeEntities(m[4])}</a> : decodeEntities(m[4])); }
+    else if (m[4] !== undefined) { const u = safeUrl(m[5]); out.push(u ? <a key={k} href={u} target="_blank" rel="noopener noreferrer">{decodeEntities(m[4])}</a> : decodeEntities(m[4])); }
     else if (m[6] !== undefined) out.push(<b key={k}>{decodeEntities(m[6])}</b>);
     else if (m[7] !== undefined) out.push(<i key={k}>{decodeEntities(m[7])}</i>);
     else if (m[8] !== undefined) out.push(<code key={k}>{m[8]}</code>);
     else if (m[9] !== undefined) out.push(<s key={k}>{decodeEntities(m[9])}</s>);
     else if (m[10] !== undefined) out.push(<MentionChip key={k} app={m[10]} id={m[11]} name={m[12].trim()} />);
+    else if (m[13] !== undefined) { const u = safeUrl(m[13]); out.push(u ? <a key={k} href={u} target="_blank" rel="noopener noreferrer">{m[13]}</a> : m[13]); }   // goły adres też jest linkiem (paczka 86)
     last = m.index + m[0].length;
   }
   if (last < text.length) txt(text.slice(last));
