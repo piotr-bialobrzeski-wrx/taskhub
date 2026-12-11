@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Canvas, type CanvasApi, type CanvasGroup, type CanvasItem } from "./Canvas";
 import { GHEAD, GPAD, TASK_SIZE } from "@/lib/canvas/layout";
-import { DueChip, Icon, LookTag, Lvl, PlanStrip, PrioPill, ToolIcon, GCOL, plural, projColor, toolColor, type CompanyRow, type GroupVM, type ProjTask, type ProjectRow, type TaskTile } from "./ui";
+import { DueChip, Icon, LookTag, PlanStrip, PrioPill, ToolIcon, GCOL, plural, projColor, toolColor, type CompanyRow, type GroupVM, type ProjTask, type ProjectRow, type TaskTile } from "./ui";
 import { AgentFeed, Dock, Namer, PrioPicker, ProjectPicker, TileMenu, Toast, useToast } from "./widgets";
 import { msgCount } from "@/lib/auto";
 import type { FeedItem, WorkBubble } from "@/lib/feed";
@@ -18,12 +18,12 @@ import { SearchPill } from "./SearchPill";
 import { Draw } from "./Draw";
 import { Review } from "./Review";
 import { Projects, type ProjectPatch } from "./Projects";
-import { matches, norm, tokens, type Screen, type SearchItem } from "@/lib/search-core";
+import { matches, tokens, type Screen, type SearchItem } from "@/lib/search-core";
 import { isPreset, presetName, type PresetKey } from "@/lib/canvas/presets";
-import { autoLayout, batchTasks, chat, createCompanyAction, createGroupAction, createProjectAction, createTaskQuick, deleteGroupAction, linkTasks, logout, purgeTaskAction, removeCompany, removeProject, reopenLast, restoreLayout, restoreTask, queueNext, stopWork, saveTaskPositions, withdrawMessages, updateCompanyAction, updateGroupAction, updateProjectAction } from "@/app/actions";
+import { autoLayout, batchTasks, chat, createCompanyAction, createGroupAction, createProjectAction, createTaskQuick, deleteGroupAction, linkTasks, logout, removeCompany, removeProject, restoreLayout, queueNext, stopWork, saveTaskPositions, withdrawMessages, updateCompanyAction, updateGroupAction, updateProjectAction } from "@/app/actions";
 import { Activity } from "@/components/Activity";
+import { Archive } from "./Archive";
 
-export type ArchRow = { id: string; title: string; when: string; summary: string | null; base: number; eff: number; project: string | null };
 // parametry z adresu, którymi szukajka z innych ekranów otwiera właściwy widok (/?view=projects&p=…, /?view=done&t=…, /?focus=…)
 export type BoardInitial = { view?: string; p?: string; t?: string; focus?: string };
 export type BoardProps = {
@@ -31,7 +31,7 @@ export type BoardProps = {
   aiOn: boolean; agents: AgentBar; feed: FeedItem[];
   work?: WorkBubble | null;   // dymek pracy: wiadomość z kanwy czeka na Claude albo Claude ją robi (paczka 29)
   agentQueue: AgentQueue;   // kolejka agenta w lewym dolnym rogu (paczka 18)
-  archive: { done: ArchRow[]; trash: ArchRow[]; trashDays: number };
+  archive: { done: number; trash: number; trashDays: number };   // paczka 87 pkt 2: same liczby, kafelki Archiwum przychodzą porcjami
 };
 type LayoutSnap = { items: { id: string; x: number; y: number }[]; groups: { id: string; x: number; y: number; w: number; h: number; auto: boolean; name: string; color: number; members: string[]; lane: string | null }[] };
 const UNDO_MS = 8000;   // tyle „Cofnij” zostaje po „Ułóż”
@@ -130,7 +130,6 @@ export function Board(p: BoardProps) {
   const [projFocus, setProjFocus] = useState<string | null>(null);
   const [archFocus, setArchFocus] = useState<string | null>(null);
   const off = !!arch || proj;   // widok archiwum albo projektów zakrywa kanwę
-  const [purgeId, setPurgeId] = useState<string | null>(null);
   const undoL = useUndoLayout(run);
   const applied = useRef<string>("");
 
@@ -155,12 +154,6 @@ export function Board(p: BoardProps) {
     const t = setTimeout(() => { api.current?.centerOn(focus); setSel(new Set([focus])); setSelGroup(null); setFocus(null); }, 120);
     return () => clearTimeout(t);
   }, [focus, off, view]);
-  useEffect(() => {
-    if (!archFocus || !arch) return;
-    const el = document.getElementById("arch-" + archFocus); if (!el) return;
-    el.scrollIntoView({ block: "center" }); el.classList.add("hl");
-    const t = setTimeout(() => { el.classList.remove("hl"); setArchFocus(null); }, 3000); return () => clearTimeout(t);
-  }, [archFocus, arch]);
 
   const byId = useMemo(() => new Map(p.tasks.map((t) => [t.id, t])), [p.tasks]);
   const words = useMemo(() => tokens(q), [q]);
@@ -239,7 +232,6 @@ export function Board(p: BoardProps) {
 
   const n = sel.size, word = plural(n, "zadanie", "zadania", "zadań");
   const allDone = n > 0 && ids.every((id) => byId.get(id)?.state === "done");   // same ukończone: przycisk cofa „gotowe”
-  const archRows = (arch === "done" ? p.archive.done : p.archive.trash).filter((r) => !words.length || matches(norm(`${r.title} ${r.summary ?? ""} ${r.project ?? ""}`), words));
 
   return (
     <div className={appClass(chatMode)}>
@@ -274,34 +266,8 @@ export function Board(p: BoardProps) {
       )}
 
       {arch ? (
-        <div className="listview" aria-label="Archiwum">
-          <div className="arch-head">
-            <div className="arch-tabs">
-              <button className={"seg" + (arch === "done" ? " on" : "")} type="button" onClick={() => setArch("done")}>Ukończone ({p.archive.done.length})</button>
-              <button className={"seg" + (arch === "trash" ? " on" : "")} type="button" onClick={() => setArch("trash")}>Kosz ({p.archive.trash.length})</button>
-            </div>
-            <p>{arch === "done" ? "Ukończone zadania zostają tu na zawsze; agent dostaje ich notatki jako kontekst." : `Zadania w koszu znikają po ${p.archive.trashDays} dniach; agenci ich nie widzą.`}</p>
-          </div>
-          <div className="stage-grp">
-            {archRows.length ? archRows.map((r) => (
-              <div key={r.id} id={"arch-" + r.id} className="lrow arow">
-                <span style={{ paddingTop: 3 }}><Lvl base={r.base} eff={r.eff} /></span>
-                <div className="a-main">
-                  <button type="button" className="a-title" onClick={() => open(r.id)}>{r.title}</button>
-                  <span className="a-meta">{r.when}{r.project ? ` · ${r.project}` : ""}</span>
-                  {r.summary ? <span className="a-note">{r.summary}</span> : null}
-                </div>
-                <div className="a-act">
-                  {arch === "done" ? <button className="btn" type="button" onClick={() => run(() => reopenLast(r.id), "Otwarto ponownie")}>Otwórz ponownie</button> : purgeId === r.id ? (
-                    <><button className="btn danger" type="button" onClick={() => { setPurgeId(null); run(() => purgeTaskAction(r.id), "Usunięto na zawsze"); }}>Tak, usuń</button><button className="btn" type="button" onClick={() => setPurgeId(null)}>Anuluj</button></>
-                  ) : (
-                    <><button className="btn" type="button" onClick={() => run(() => restoreTask(r.id), "Przywrócono")}>Przywróć</button><button className="btn danger" type="button" onClick={() => setPurgeId(r.id)}>Usuń na zawsze</button></>
-                  )}
-                </div>
-              </div>
-            )) : <p className="sub">{words.length ? "Nic nie pasuje." : "Pusto."}</p>}
-          </div>
-        </div>
+        <Archive tab={arch} onTab={setArch} counts={{ done: p.archive.done, trash: p.archive.trash }} trashDays={p.archive.trashDays} q={q}
+          focus={archFocus} onFocused={() => setArchFocus(null)} onOpen={open} run={run} />
       ) : null}
 
       {proj ? (

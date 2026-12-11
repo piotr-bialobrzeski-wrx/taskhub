@@ -24,6 +24,10 @@ import { workSummary } from "@/lib/agent/work";
 import { decisionText, destOf, isDeployStep, isProjectStep, openQuestions, pickedAnswer, REDO_STALE, stepKind, stepsAfterDecision } from "@/lib/stepcard";
 import { isAppCodeStep, isOwnerStep, type Connection, type Rule, type Sphere, type Step } from "@/lib/schema";
 import { cleanDue, type DueValue } from "@/lib/due";
+import { taskTile } from "@/lib/canvas/vm";
+import { taskSpent } from "@/lib/time";
+import { isArchivedDone } from "@/lib/search-core";
+import type { ArchPage, ArchTile } from "@/lib/canvas/archive";
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
 const num = (fd: FormData, k: string, def: number) => { const v = Number(str(fd, k)); return Number.isFinite(v) && str(fd, k) !== "" ? v : def; };
@@ -855,4 +859,36 @@ export async function linkSteps(taskId: string, from: string, to: string, add: b
   const deps = new Set(s.dependsOn); if (add) deps.add(from); else deps.delete(from);
   await repo.setStepDependencies(to, [...deps]);
   refresh(taskId);
+}
+
+// ---------- archiwum jako kanwa (paczka 87 pkt 2, wariant A) ----------
+// Strona główna nie wysyła już całego archiwum: Archiwum prosi o porcje (7 dni od najnowszych) dopiero, gdy jest otwarte i przewijane.
+// Ukończone zadania nie są punktowane, więc priorytet = ustawiony (jak w koszu).
+async function archTiles(ownerId: string, tasks: Awaited<ReturnType<typeof repo.listTasks>>, at: (t: (typeof tasks)[number]) => string, note: (t: (typeof tasks)[number]) => string | null): Promise<ArchTile[]> {
+  const projects = await repo.listProjects(ownerId);
+  return tasks.map((t) => ({
+    tile: taskTile({ task: t, score: { base: t.level, eff: t.level, why: [] }, project: projects.find((p) => p.id === t.projectId) ?? null }, tasks, 0),
+    at: at(t), spent: taskSpent(t), note: note(t),
+  }));
+}
+export async function archivePageAction(before: string | null, q = ""): Promise<ArchPage> {
+  const o = await requireOwner();
+  // zadania ukończone w ostatnich minutach stoją jeszcze na kanwie (ta sama reguła co na stronie głównej)
+  const now = Date.now(), start = before && !Number.isNaN(Date.parse(before)) ? before : new Date(now - 5 * 60_000 + 1).toISOString();
+  const page = await repo.archivePage(o.id, start, q.slice(0, 120));
+  const done = page.tasks.filter((t) => t.doneAt && isArchivedDone(t.doneAt, now));
+  return { items: await archTiles(o.id, done, (t) => t.doneAt!, () => null), next: page.next };
+}
+export async function trashPageAction(): Promise<ArchPage> {
+  const o = await requireOwner();
+  const tasks = (await repo.listTasks(o.id, { trash: true })).filter((t) => t.deletedAt);
+  const left = (t: (typeof tasks)[number]) => `zniknie za ${Math.max(1, Math.ceil((new Date(t.deletedAt!).getTime() + repo.TRASH_DAYS * 864e5 - Date.now()) / 864e5))} dni`;
+  return { items: await archTiles(o.id, tasks, (t) => t.deletedAt!, left), next: null };
+}
+// wynik szukajki spoza wczytanych porcji: jeden kafelek, przypinany na górze Archiwum
+export async function archiveTileAction(id: string): Promise<ArchTile | null> {
+  const o = await requireOwner();
+  const t = await repo.getTask(o.id, id);
+  if (!t || (!t.doneAt && !t.deletedAt)) return null;
+  return (await archTiles(o.id, [t], (x) => x.deletedAt ?? x.doneAt!, () => null))[0] ?? null;
 }

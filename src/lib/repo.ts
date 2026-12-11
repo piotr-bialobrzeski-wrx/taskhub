@@ -1350,6 +1350,27 @@ export async function searchTasks(ownerId: string, q: string, limit = 20): Promi
 }
 
 // ---------- kosz / archiwum ----------
+// paczka 87 pkt 2 (Archiwum jako kanwa, wariant A): porcja ukończonych zadań od najnowszych. Bez szukania: 7 dni licząc od ostatniego
+// zamknięcia przed kursorem (puste tygodnie przeskakuje jedno zapytanie max), z szukaniem: do 60 trafień w bazie. next = kursor następnej porcji.
+export const ARCH_DAYS = 7, ARCH_HITS = 60;
+export async function archivePage(ownerId: string, before: string, q = ""): Promise<{ tasks: Task[]; next: string | null }> {
+  const lite = (rows: Row[]) => hydrate(rows, new Set(rows.map((r) => r.id as string)));
+  const term = q.trim();
+  if (term) {
+    const rows = await sql()`select ${taskCols()} from tasks where owner_id = ${ownerId} and deleted_at is null and done_at is not null and done_at < ${before}
+      and (search @@ plainto_tsquery('simple', ${term}) or title ilike ${"%" + term + "%"} or summary ilike ${"%" + term + "%"}) order by done_at desc limit ${ARCH_HITS}`;
+    const tasks = await lite(rows);
+    return { tasks, next: rows.length === ARCH_HITS ? iso(rows[rows.length - 1].doneAt)! : null };
+  }
+  const [top] = await sql()`select max(done_at) as at from tasks where owner_id = ${ownerId} and deleted_at is null and done_at is not null and done_at < ${before}`;
+  if (!top?.at) return { tasks: [], next: null };
+  const end = new Date(top.at as string | Date), from = new Date(end.getTime() - ARCH_DAYS * 864e5);
+  const rows = await sql()`select ${taskCols()} from tasks where owner_id = ${ownerId} and deleted_at is null and done_at <= ${end} and done_at > ${from} order by done_at desc`;
+  const [more] = await sql()`select exists(select 1 from tasks where owner_id = ${ownerId} and deleted_at is null and done_at is not null and done_at <= ${from}) as more`;
+  // kursor „przed” jest wyłączny: zadanie zamknięte dokładnie w chwili from trafi do następnej porcji
+  return { tasks: await lite(rows), next: more?.more ? new Date(from.getTime() + 1).toISOString() : null };
+}
+
 export const TRASH_DAYS = 30;
 export const CHAT_DAYS = 180;   // rozmowa ogólna (bez zadania) znika po pół roku; rozmowa w zadaniu żyje tak długo jak zadanie
 export async function purgeExpired(ownerId: string): Promise<number> {
