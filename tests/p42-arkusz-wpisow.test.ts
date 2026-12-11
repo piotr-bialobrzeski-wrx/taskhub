@@ -37,6 +37,12 @@ describe("arkusz: schemat i wartości komórek", () => {
     expect(BlockSchema.safeParse({ ...d, sheet: [{ kind: "slider" }] }).success).toBe(false);
     expect(BlockSchema.safeParse({ ...d, sheet: [{ kind: "choice", options: [{ value: "x", color: "red; background:url(x)" }] }] }).success).toBe(false);
   });
+  it("paczka 87: search przy kolumnie wyboru zostaje w szkicu (projekt z wyszukiwarką, kategoria i tag bez)", () => {
+    const d = draft({ sheet: SHEET.map((c, i) => (i === 0 ? { ...c, search: true } : i === 2 ? { ...c, search: false } : c)) as Draft["sheet"] });
+    expect(d.sheet?.[0]).toMatchObject({ kind: "choice", search: true });
+    expect(d.sheet?.[2]).toMatchObject({ kind: "choice", search: false });
+    expect(d.sheet?.[3]).not.toHaveProperty("search");
+  });
   it("czas trwania, godzina, lista po przecinku, przełącznik", () => {
     expect(parseDuration("1:15")).toBe(75);
     expect(parseDuration("1,5 h")).toBe(90);

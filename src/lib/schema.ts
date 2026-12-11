@@ -67,6 +67,9 @@ export const SheetColumn = z.object({
   options: z.array(SheetOption).max(500).optional(),
   required: z.boolean().optional(),
   hidden: z.boolean().optional(),
+  // choice/multi (paczka 87): true = lista zawsze z wyszukiwarką i „Ostatnio używane” (np. projekt), false = zwykła lista bez wyszukiwarki
+  // i bez ulubionych (np. kategoria, tag); brak = wyszukiwarka od 9 opcji
+  search: z.boolean().optional(),
   on: z.string().max(40).optional(),       // toggle: napis dla „tak” (np. „Rozliczalne”); „nie” zawsze „Nie”
 });
 // z czego zebrano wiersz (np. kilka aktywności przy jednym tickecie zsumowane w jeden wpis): znaczek Σ przy czasie pokazuje listę

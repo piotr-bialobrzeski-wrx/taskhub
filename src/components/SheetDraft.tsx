@@ -62,8 +62,9 @@ function OptionList({ col, value, multi, onPick }: { col: Col; value: string; mu
   const opts = col.spec.options ?? [];
   const sel = new Set(multi ? splitMulti(value) : value ? [value] : []);
   const hits = opts.filter((o) => !q || o.value.toLowerCase().includes(q.trim().toLowerCase()));
-  const recent = q ? [] : hits.filter((o) => o.recent);
-  const rest = q ? hits : hits.filter((o) => !o.recent);
+  const plain = col.spec.search === false;   // zwykła lista: bez wyszukiwarki i bez „Ostatnio używane”
+  const recent = q || plain ? [] : hits.filter((o) => o.recent);
+  const rest = q || plain ? hits : hits.filter((o) => !o.recent);
   const toggle = (v: string) => {
     if (!multi) { onPick(v, true); return; }
     const next = new Set(sel); if (next.has(v)) next.delete(v); else next.add(v);
@@ -78,7 +79,7 @@ function OptionList({ col, value, multi, onPick }: { col: Col; value: string; mu
   );
   return (
     <>
-      {opts.length > 8 ? (
+      {(col.spec.search ?? opts.length > 8) ? (
         <label className="sh-srch"><Icon k="search" size={13} sw={1.8} /><input autoFocus placeholder={`Szukaj: ${col.label.toLowerCase()}`} value={q} onChange={(e) => setQ(e.currentTarget.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && hits[0]) { e.preventDefault(); toggle(hits[0].value); } }} /></label>
       ) : null}
