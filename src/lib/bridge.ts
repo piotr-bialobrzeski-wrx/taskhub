@@ -236,7 +236,7 @@ export function gitSend(blocks: Block[] | null | undefined, d: Draft): GitSend |
 }
 
 // konektory (nazwy serwerów MCP tak, jak pisze je `claude mcp list`) dla biegu wysyłki. Jedno liczenie konta dla karty, zgody, biegu wysyłki
-// i zapisu szkicu (paczka 88): accountChoice daje konta do wyboru i jedno sugerowane, sendServers wysyła sugerowanym (albo wskazanym w kroku)
+// i zapisu szkicu (paczka 87, pkt 3): accountChoice daje konta do wyboru i jedno sugerowane, sendServers wysyła sugerowanym (albo wskazanym w kroku)
 const serverOf = (c: Connection) => String(c.meta.server ?? c.label);
 // słowa w nazwie konta, które nic nie mówią o koncie (sama aplikacja albo dostawca): „slack-widelab” → „widelab”
 const NOISE = new Set(["slack", "claude", "google", "gmail", "mail", "drive", "calendar", "clickup", "github", "figma", "mural", "code", "mcp", "com", "app"]);

@@ -130,7 +130,7 @@ describe.skipIf(!DB)("poprawki wysyłki (baza)", async () => {
     expect((await get(a.taskId, a.stepId)).approvedAt).toBeNull();
   });
 
-  it("bieg wysyłki: dwa konta tej aplikacji bez wskazanego połączenia = jedno sugerowane konto (paczka 88); konektor tylko innej firmy = odmowa z nazwą firmy", async () => {
+  it("bieg wysyłki: dwa konta tej aplikacji bez wskazanego połączenia = jedno sugerowane konto (paczka 87, pkt 3); konektor tylko innej firmy = odmowa z nazwą firmy", async () => {
     await sql()`delete from tasks where owner_id = ${owner}`;
     await repo.upsertBridgeConnections(owner, "mini", [{ name: "claude.ai Slack", ok: true }, { name: "slack-druga", ok: true }]);
     const a0 = await withDraft("Dwa konta Slacka", "slack", [slack()]);

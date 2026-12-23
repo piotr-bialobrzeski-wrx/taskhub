@@ -221,7 +221,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
     if (!raw || !s.needsApproval || (m !== "proposed" && m !== "parked") || destOf(s)?.kind !== "send") return null;
     return connectorIssue(b.connections, b.companies, { app: raw, connectionId: s.connectionId, companyId: cur.project?.companyId ?? null, where: draftOf(s)?.target.where ?? null });
   };
-  // paczka 88: konto wysyłki w nagłówku szkicu: zawsze lista kont tej aplikacji z jednym sugerowanym (to samo liczenie co zgoda i wysyłka z Maca)
+  // paczka 87, pkt 3: konto wysyłki w nagłówku szkicu: zawsze lista kont tej aplikacji z jednym sugerowanym (to samo liczenie co zgoda i wysyłka z Maca)
   const accountOf = (s: Step): AccountPick | null => {
     const m = cardModeOf(s), d = draftOf(s);
     if (!d || !s.needsApproval || (m !== "proposed" && m !== "parked") || destOf(s)?.kind !== "send") return null;

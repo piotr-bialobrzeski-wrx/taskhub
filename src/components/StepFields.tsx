@@ -69,7 +69,7 @@ export function InlineText({ taskId, stepId, field, value, as, placeholder, show
 
 export type StepConnection = { id: string; label: string; app: string; account: string | null; company: string | null; sphere: "work" | "private"; active: boolean };
 
-// paczka 88: z jakiego konta poleci wysyłka: lista w nagłówku szkicu, zawsze z jednym kontem zaznaczonym (sugerowanym albo wybranym);
+// paczka 87, pkt 3: z jakiego konta poleci wysyłka: lista w nagłówku szkicu, zawsze z jednym kontem zaznaczonym (sugerowanym albo wybranym);
 // wybór zapisuje się w kroku (zgoda na szkic dotyczy tego konta), a bez wyboru zgoda zapisuje sugerowane
 export function AccountPicker({ taskId, stepId, options, pick, pinned }: { taskId: string; stepId: string; options: { id: string; label: string }[]; pick: string | null; pinned: boolean }) {
   const [pending, start] = useTransition();

@@ -115,7 +115,7 @@ describe("bieg wysyłki: commit z aplikacji i dobór konektora", () => {
     ];
     const t = (app: string, o: Partial<{ connectionId: string | null; host: string | null; companyId: string | null }> = {}) => ({ app, connectionId: null, host: null, companyId: null, ...o });
     expect(connectorProblem(conns, t("figma"))).toEqual({ kind: "none", named: null, google: [] });
-    // paczka 88: konto Google jest kontem do wyboru dla poczty i Arkuszy, a przy kilku kontach jedno jest sugerowane (bez pytania)
+    // paczka 87, pkt 3: konto Google jest kontem do wyboru dla poczty i Arkuszy, a przy kilku kontach jedno jest sugerowane (bez pytania)
     expect(connectorProblem(conns, t("gmail"))).toBeNull();
     expect(connectorProblem(conns, t("sheets"))).toBeNull();
     expect(connectorProblem(conns, t("slack"))).toBeNull();

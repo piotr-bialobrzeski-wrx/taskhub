@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { accountChoice, connectorIssue, connectorProblem, sendServers } from "@/lib/bridge";
 import type { Connection } from "@/lib/schema";
 
-// paczka 88 (zadanie „Wybór konta w szkicu”): konto ze szkicu albo sugerowane, zawsze lista do wyboru, bez fałszywego „wybierz konto”;
+// paczka 87, pkt 3 (zadanie „Wybór konta w szkicu”): konto ze szkicu albo sugerowane, zawsze lista do wyboru, bez fałszywego „wybierz konto”;
 // karta, zgoda i wysyłka z Maca liczą konto tą samą funkcją
 const c = (o: Partial<Connection>): Connection => ({ id: "x", app: "slack", label: "Slack", account: null, companyId: null, sphere: "work", provider: "claude-code", kind: "mcp", state: "active", source: "bridge", host: "dom", url: null, meta: {}, seenAt: null, ...o });
 const PW = "pw";

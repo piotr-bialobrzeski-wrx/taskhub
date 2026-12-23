@@ -311,7 +311,7 @@ export async function approveStep(taskId: string, stepId: string, fd?: FormData)
       await repo.addChat(o.id, taskId, "agent", `Nie zatwierdziłem „${shortTitle(step.title, 60)}”: ${issue}`, { stepId });
       refresh(taskId); return;
     }
-    // paczka 88: zgoda dotyczy konta z nagłówka karty; sugerowane konto zapisuje się w kroku, żeby Mac wysłał dokładnie z niego
+    // paczka 87, pkt 3: zgoda dotyczy konta z nagłówka karty; sugerowane konto zapisuje się w kroku, żeby Mac wysłał dokładnie z niego
     if (!step.connectionId) {
       const ch = accountChoice(conns, { ...where, host: null });
       if (ch.pick && !ch.pinned) { await repo.updateStep(stepId, { connectionId: ch.pick.id }); step.connectionId = ch.pick.id; }
