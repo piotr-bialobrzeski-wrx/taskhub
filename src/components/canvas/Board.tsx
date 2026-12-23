@@ -1,7 +1,7 @@
 "use client";
 // Poziom 1: wszystkie zadania jako kafelki na kanwie (albo lista), pasek-pigułka, menu pod logo, zaznaczanie zbiorcze, archiwum, projekty, dok czatu.
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { Canvas, type CanvasApi, type CanvasGroup, type CanvasItem } from "./Canvas";
 import { GHEAD, GPAD, TASK_SIZE } from "@/lib/canvas/layout";
@@ -107,8 +107,60 @@ export function layoutSnapshot(api: CanvasApi | null, ids: string[], groups: Gro
   };
 }
 
+// paczka 88 (jak w prototypie BR Tasks): kafelek świeżo ukończonego zadania zmniejsza się i leci łukiem do przycisku Archiwum, który podskakuje.
+// Każde zadanie leci raz (pamięć karty przeglądarki); gdy kanwy nie widać albo ktoś woli mniej ruchu, kafelek po prostu znika.
+function useFlyToArchive(all: TaskTile[], target: RefObject<HTMLButtonElement | null>): Set<string> {
+  const [gone, setGone] = useState<Set<string>>(new Set());
+  const ids = all.filter((t) => t.leaving).map((t) => t.id).join(",");
+  useEffect(() => {
+    const todo = ids.split(",").filter((id) => id && !gone.has(id));
+    if (!todo.length) return;
+    let seen: string[] = [];
+    try { seen = JSON.parse(sessionStorage.getItem("th-flown") ?? "[]"); } catch { /* brak storage */ }
+    const remember = () => { try { sessionStorage.setItem("th-flown", JSON.stringify([...new Set([...seen, ...todo])].slice(-200))); } catch { /* brak storage */ } };
+    const finish = () => setGone((g) => new Set([...g, ...todo]));
+    const pulse = () => target.current?.animate([{ transform: "scale(1)" }, { transform: "scale(1.25)" }, { transform: "scale(1)" }], { duration: 420, easing: "cubic-bezier(.2,.8,.2,1.4)" });
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = setTimeout(() => {
+      const tgt = target.current?.getBoundingClientRect();
+      let flew = 0;
+      for (const id of todo) {
+        if (seen.includes(id)) continue;
+        const el = document.querySelector<HTMLElement>(`.node[data-id="${CSS.escape(id)}"]`);
+        const r = el?.getBoundingClientRect();
+        if (still || !el || !tgt || !r || !r.width || r.bottom < 0 || r.top > innerHeight || !el.parentElement) continue;
+        // klon w tej samej warstwie kanwy (te same style); przesunięcie liczone na ekranie i przeliczone na skalę kanwy
+        const z = r.width / el.offsetWidth || 1;
+        const g = el.cloneNode(true) as HTMLElement;
+        g.removeAttribute("data-id"); g.removeAttribute("tabindex"); g.setAttribute("aria-hidden", "true");
+        g.classList.add("flyer");
+        el.parentElement.appendChild(g);
+        const dx = (tgt.left + tgt.width / 2 - (r.left + r.width / 2)) / z, dy = (tgt.top + tgt.height / 2 - (r.top + r.height / 2)) / z;
+        const sc = Math.max(0.04, Math.min(0.2, 26 / Math.max(r.width, r.height)));
+        const a = g.animate([
+          { transform: "none", opacity: 1, offset: 0 },
+          { transform: "translate(0px,-10px) scale(1.06) rotate(-2deg)", opacity: 1, offset: 0.14 },
+          { transform: `translate(${dx * 0.45}px,${dy * 0.45 - Math.min(90, Math.abs(dy) * 0.25)}px) scale(${(1 + sc) / 2.4}) rotate(-6deg)`, opacity: 1, offset: 0.55 },
+          { transform: `translate(${dx}px,${dy}px) scale(${sc}) rotate(8deg)`, opacity: 0.35, offset: 1 },
+        ], { duration: 820 + flew * 120, delay: flew * 120, easing: "cubic-bezier(.45,0,.25,1)", fill: "both" });
+        a.onfinish = () => { g.remove(); pulse(); };
+        flew++;
+      }
+      remember(); finish();
+      if (!flew && todo.some((id) => !seen.includes(id))) pulse();
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [ids]);   // eslint-disable-line react-hooks/exhaustive-deps
+  return gone;
+}
+
 export function Board(p: BoardProps) {
   const router = useRouter();
+  // paczka 88: świeżo ukończone (leaving) nie są już zadaniami kanwy; ich kafelek tylko maleje i leci do przycisku Archiwum
+  const tasks = useMemo(() => p.tasks.filter((t) => !t.leaving), [p.tasks]);
+  const archBtn = useRef<HTMLButtonElement>(null);
+  const gone = useFlyToArchive(p.tasks, archBtn);
+  const flying = useMemo(() => p.tasks.filter((t) => t.leaving && !gone.has(t.id)), [p.tasks, gone]);
   const { toast, show, run } = useToast();
   const { view, onView } = useView("board");
   const barRef = useRef<HTMLDivElement>(null);
@@ -133,7 +185,7 @@ export function Board(p: BoardProps) {
   const undoL = useUndoLayout(run);
   const applied = useRef<string>("");
 
-  useEffect(() => { setSel((s) => { const n = new Set([...s].filter((id) => p.tasks.some((t) => t.id === id))); return n.size === s.size ? s : n; }); }, [p.tasks]);
+  useEffect(() => { setSel((s) => { const n = new Set([...s].filter((id) => tasks.some((t) => t.id === id))); return n.size === s.size ? s : n; }); }, [tasks]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { setMenu(false); setConfirm(false); setNamer(null); setSel(new Set()); setSelGroup(null); } };
     document.addEventListener("keydown", key); return () => document.removeEventListener("keydown", key);
@@ -155,13 +207,17 @@ export function Board(p: BoardProps) {
     return () => clearTimeout(t);
   }, [focus, off, view]);
 
-  const byId = useMemo(() => new Map(p.tasks.map((t) => [t.id, t])), [p.tasks]);
+  const byId = useMemo(() => new Map(p.tasks.map((t) => [t.id, t])), [p.tasks]);   // także odlatujące: kafelek rysuje się do końca lotu
   const words = useMemo(() => tokens(q), [q]);
   // trafienia wśród kafelków z tego samego indeksu, co lista wyników
   const hitIds = useMemo(() => new Set(p.index.filter((it) => it.kind === "task" && matches(it.hay, words)).map((it) => it.id)), [p.index, words]);
-  const hits = useMemo(() => (words.length ? p.tasks.filter((t) => hitIds.has(t.id)) : p.tasks), [p.tasks, words, hitIds]);
+  const hits = useMemo(() => (words.length ? tasks.filter((t) => hitIds.has(t.id)) : tasks), [tasks, words, hitIds]);
   // w trakcie szukania pasujące kafelki zostają, reszta blednie
-  const items: CanvasItem[] = useMemo(() => p.tasks.map((t) => ({ id: t.id, dependsOn: t.dependsOn, pos: t.pos, cls: "task lk lk-" + t.look.key + (t.look.also ? " lk-and-" + t.look.also.key : "") + (t.simple ? " simple" : "") + " pj-" + (t.project ? Math.abs(t.project.color) % 7 : "none") + (words.length ? (hitIds.has(t.id) ? " hit" : " dim") : ""), done: t.state === "done", aria: "Otwórz zadanie " + t.title })), [p.tasks, words.length, hitIds]);
+  // odlatujący kafelek startuje z miejsca, w którym był na ekranie (bez zapisanej pozycji układ kanwy postawiłby go gdzie indziej)
+  const seenPos = useRef<Record<string, { x: number; y: number }>>({});
+  useEffect(() => { const P = api.current?.positions(); if (P) seenPos.current = { ...seenPos.current, ...P }; });
+  const fly = useMemo(() => flying.map((t) => (seenPos.current[t.id] ? { ...t, pos: seenPos.current[t.id] } : t)), [flying]);
+  const items: CanvasItem[] = useMemo(() => [...tasks, ...fly].map((t) => ({ id: t.id, dependsOn: t.dependsOn, pos: t.pos, cls: "task lk lk-" + t.look.key + (t.look.also ? " lk-and-" + t.look.also.key : "") + (t.simple ? " simple" : "") + " pj-" + (t.project ? Math.abs(t.project.color) % 7 : "none") + (words.length ? (hitIds.has(t.id) ? " hit" : " dim") : ""), done: t.state === "done", aria: "Otwórz zadanie " + t.title })), [tasks, fly, words.length, hitIds]);
   const groups: CanvasGroup[] = useMemo(() => p.groups.map((g) => ({ ...g })), [p.groups]);
   const group = selGroup ? p.groups.find((g) => g.id === selGroup) ?? null : null;
   const open = (id: string) => router.push(`/tasks/${id}`);
@@ -204,7 +260,7 @@ export function Board(p: BoardProps) {
   // bez zaznaczenia: prostokąt na środku widoku obejmuje kafelki, których środek w nim leży
   const makeGroup = (name: string) => {
     let members = ids; const rect = groupRect(members);
-    if (!members.length) { const P = api.current?.positions() ?? {}; members = p.tasks.map((t) => t.id).filter((k) => P[k] && P[k].x + TASK_SIZE.w / 2 >= rect.x && P[k].x + TASK_SIZE.w / 2 <= rect.x + rect.w && P[k].y + TASK_SIZE.h / 2 >= rect.y && P[k].y + TASK_SIZE.h / 2 <= rect.y + rect.h); }
+    if (!members.length) { const P = api.current?.positions() ?? {}; members = tasks.map((t) => t.id).filter((k) => P[k] && P[k].x + TASK_SIZE.w / 2 >= rect.x && P[k].x + TASK_SIZE.w / 2 <= rect.x + rect.w && P[k].y + TASK_SIZE.h / 2 >= rect.y && P[k].y + TASK_SIZE.h / 2 <= rect.y + rect.h); }
     setNamer(null); setSel(new Set()); run(async () => { await freeze(members); const id = await createGroupAction(null, name, members, rect); setSelGroup(id); });
   };
   const batch = (op: Parameters<typeof batchTasks>[1], ok: string) => { const list = ids; setConfirm(false); setSel(new Set()); run(() => batchTasks(list, op), ok); };
@@ -224,7 +280,7 @@ export function Board(p: BoardProps) {
   }, [autoSig]);
   useEffect(() => { try { const v = localStorage.getItem("th-layout"); if (isPreset(v)) setLay(v); } catch { /* brak storage */ } }, []);
   const layoutNow = (key: PresetKey) => {
-    undoL.remember(layoutSnapshot(api.current, p.tasks.map((t) => t.id), p.groups));
+    undoL.remember(layoutSnapshot(api.current, tasks.map((t) => t.id), p.groups));
     setLay(key); try { localStorage.setItem("th-layout", key); } catch { /* brak storage */ }
     run(async () => { await autoLayout(null, key); setFitKey((n) => n + 1); }, `Ułożone: ${presetName(key)}`);
   };
@@ -242,13 +298,13 @@ export function Board(p: BoardProps) {
           onLink={(from, to) => run(() => linkTasks(from, to, true), "Połączono: drugie zadanie zacznie się po pierwszym")} onUnlink={(from, to) => run(() => linkTasks(from, to, false), "Usunięto połączenie")}
           onGroupChange={(id, patch) => run(() => updateGroupAction(null, id, patch))} onGroupCreate={(rect, members) => run(async () => { await freeze(members); await createGroupAction(null, "Nowa grupa", members, rect); })}
           onUndoLayout={undoL.canUndo ? () => undoL.undo(null) : null} fitKey={fitKey}
-          empty={p.tasks.length ? null : (
+          empty={tasks.length || flying.length ? null : (
             <div className="empty glass"><h2>Pierwsze zadanie</h2><p>Napisz na dole, co masz na głowie, albo wklej maila czy wiadomość. Task Hub zrobi z tego zadanie i poprowadzi je krok po kroku.</p></div>
           )} />
       ) : view === "draw" ? (
-        <Draw tasks={p.tasks} onOpen={open} onToast={show} />
+        <Draw tasks={tasks} onOpen={open} onToast={show} />
       ) : view === "review" ? (
-        <Review tasks={p.tasks} onOpen={open} onDone={() => onView("canvas")} onToast={show} />
+        <Review tasks={tasks} onOpen={open} onDone={() => onView("canvas")} onToast={show} />
       ) : (
         <div className="listview">
           <div className="stage-grp">
@@ -290,6 +346,7 @@ export function Board(p: BoardProps) {
         {off ? null : <ViewPill view={view} onView={onView} draw />}
         <span className="sp" />
         {!off && view === "canvas" ? <AddButton tileLabel="Dodaj zadanie" groupLabel={n ? "Zgrupuj zaznaczone" : "Dodaj grupę"} onTile={() => setNamer("tile")} onGroup={() => setNamer("group")} layout={layoutMenu} /> : null}
+        {off ? null : <div className="gpill glass archpill"><button ref={archBtn} className="icobtn" type="button" aria-label="Archiwum" title="Archiwum: ukończone zadania i kosz" onClick={() => { setMenu(false); setArch("done"); setProj(false); setSel(new Set()); setSelGroup(null); }}><Icon k="archive" size={16} sw={1.6} /></button></div>}
         <SearchPill index={p.index} screen={screen} value={q} onChange={setQ} onPick={onPick} />
         <AgentPill agents={p.agents} aiOn={p.aiOn} />
       </div>
@@ -299,8 +356,6 @@ export function Board(p: BoardProps) {
           <button className="mi" role="menuitem" type="button" onClick={() => { setMenu(false); setProj(true); setArch(null); setSel(new Set()); setSelGroup(null); }}>Projekty<small>Kolor, ważność, język i zadania każdego projektu</small></button>
           <Link className="mi" role="menuitem" href="/settings" onClick={() => setMenu(false)}>Ustawienia<small>Agent, konektor i podłączeni klienci</small></Link>
           <Link className="mi" role="menuitem" href="/rules" onClick={() => setMenu(false)}>Zasady pracy<small>Jak agent ma działać: ogólne, projektu, narzędzia</small></Link>
-          <hr />
-          <button className="mi" role="menuitem" type="button" onClick={() => { setMenu(false); setArch("done"); setProj(false); setSel(new Set()); setSelGroup(null); }}>Archiwum<small>Ukończone zadania i kosz</small></button>
           <hr />
           <form action={logout}><button className="mi" role="menuitem" type="submit" style={{ width: "100%" }}>Wyloguj</button></form>
         </div>

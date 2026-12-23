@@ -1362,13 +1362,15 @@ export async function archivePage(ownerId: string, before: string, q = ""): Prom
     const tasks = await lite(rows);
     return { tasks, next: rows.length === ARCH_HITS ? iso(rows[rows.length - 1].doneAt)! : null };
   }
-  const [top] = await sql()`select max(done_at) as at from tasks where owner_id = ${ownerId} and deleted_at is null and done_at is not null and done_at < ${before}`;
-  if (!top?.at) return { tasks: [], next: null };
-  const end = new Date(top.at as string | Date), from = new Date(end.getTime() - ARCH_DAYS * 864e5);
-  const rows = await sql()`select ${taskCols()} from tasks where owner_id = ${ownerId} and deleted_at is null and done_at <= ${end} and done_at > ${from} order by done_at desc`;
-  const [more] = await sql()`select exists(select 1 from tasks where owner_id = ${ownerId} and deleted_at is null and done_at is not null and done_at <= ${from}) as more`;
+  // paczka 88: granice liczone w bazie (mikrosekundy) i kursor jako tekst; przez Date w JS (milisekundy) najnowsze zadanie wypadało z porcji
+  const [top] = await sql()`select to_char((max(done_at) - make_interval(days => ${ARCH_DAYS})) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as from_at from tasks where owner_id = ${ownerId} and deleted_at is null and done_at is not null and done_at < ${before}`;
+  if (!top?.fromAt) return { tasks: [], next: null };
+  const from = top.fromAt as string;
+  const rows = await sql()`select ${taskCols()} from tasks where owner_id = ${ownerId} and deleted_at is null and done_at < ${before} and done_at > ${from}::timestamptz order by done_at desc`;
+  const [more] = await sql()`select exists(select 1 from tasks where owner_id = ${ownerId} and deleted_at is null and done_at is not null and done_at <= ${from}::timestamptz) as more,
+    to_char((${from}::timestamptz + interval '1 microsecond') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as next`;
   // kursor „przed” jest wyłączny: zadanie zamknięte dokładnie w chwili from trafi do następnej porcji
-  return { tasks: await lite(rows), next: more?.more ? new Date(from.getTime() + 1).toISOString() : null };
+  return { tasks: await lite(rows), next: more?.more ? (more.next as string) : null };
 }
 
 export const TRASH_DAYS = 30;

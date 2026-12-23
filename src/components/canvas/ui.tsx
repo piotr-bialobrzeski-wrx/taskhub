@@ -51,6 +51,7 @@ export function PlanStrip({ plan }: { plan: PlanSeg[] }) {
 // ---------- modele kafelków (liczone na serwerze, rysowane u klienta) ----------
 export type TaskTile = {
   id: string; title: string; summary: string; state: TaskStateKey;
+  leaving?: boolean;   // paczka 88: właśnie ukończone, kafelek tylko odlatuje do Archiwum
   base: number; eff: number; why: string;
   project: { id: string; name: string; color: number } | null;
   due: { text: string; cls: "" | "soon" | "late"; iso: string; kind?: "by" | "on"; rep?: string | null } | null;
@@ -112,6 +113,7 @@ const PATHS: Record<string, string> = {
   menu: '<path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>',
   more: '<path d="M8 3.5h.01M8 8h.01M8 12.5h.01"/>',
   back: '<path d="M10 3 5 8l5 5"/>',
+  archive: '<rect x="1.75" y="2.5" width="12.5" height="3.5" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 8.75h3"/>',
   split: '<path d="M2 8h4l3.3-4H14M6 8l3.3 4H14M12 2l2 2-2 2M12 10l2 2-2 2"/>',
   logo: '<path d="M3 8h4M9 4h4M9 12h4M7 8l2-4M7 8l2 4"/>',
   x: '<path d="M4 4l8 8M12 4l-8 8"/>',

@@ -12,7 +12,7 @@ import type { ProjTask } from "@/components/canvas/ui";
 import { Board, type BoardInitial } from "@/components/canvas/Board";
 import { indexFrom } from "@/lib/search";
 import { agentBarOf } from "@/lib/agent/runner";
-import { ARCHIVE_AFTER_MS, isArchivedDone } from "@/lib/search-core";
+import { isArchivedDone, isLeaving } from "@/lib/search-core";
 import { BRIDGE_ALIVE_MS } from "@/lib/bridge";
 import { liveActivity, liveKey } from "@/lib/live";
 import { openRuns, runFor } from "@/lib/parallel";
@@ -39,9 +39,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<Boa
   const work = workBubble({ task: { id: "", steps: [] }, w, pending: canvasPending, busy: busyWith(run, b.tasks), queue: aq });
   const now = Date.now();
   const live = sortByPriority(b.scored.filter((s) => !s.task.deletedAt));
-  // ukończone zostają na kanwie do końca dnia, potem idą do archiwum (ta sama reguła co w indeksie szukajki)
-  const onBoard = live.filter((s) => !isArchivedDone(s.task.doneAt, now));
-  const archiveAt = onBoard.reduce<number | null>((m, s) => { if (!s.task.doneAt) return m; const at = new Date(s.task.doneAt).getTime() + ARCHIVE_AFTER_MS; return m == null || at < m ? at : m; }, null);
+  // paczka 88: ukończone od razu idą do archiwum; świeżo zamknięte (leaving) kanwa dostaje jeszcze raz tylko po to, żeby kafelek poleciał do przycisku Archiwum
+  const onBoard = live.filter((s) => !isArchivedDone(s.task.doneAt, now) || isLeaving(s.task.doneAt, now));
   // paczka 87 pkt 2: do przeglądarki idą tylko liczby; kafelki Archiwum (ukończone porcjami po 7 dni, kosz) Archiwum pobiera samo po otwarciu
   const doneCount = live.filter((s) => isArchivedDone(s.task.doneAt, now)).length;
   const trashCount = b.tasks.filter((t) => t.deletedAt).length;
@@ -57,9 +56,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<Boa
   cpuLog("page /", t0);
   return (
     <>
-    <LivePoll taskId={null} liveKey={liveKey(stamp, bridge.runs, bridge.alive)} active={runsNow.length > 0 || pending.size > 0 || canvasPending.length > 0} refreshAt={archiveAt} live={sig} />
+    <LivePoll taskId={null} liveKey={liveKey(stamp, bridge.runs, bridge.alive)} active={runsNow.length > 0 || pending.size > 0 || canvasPending.length > 0} live={sig} />
     <Board
-      tasks={onBoard.map((s) => taskTile(s, all, qCount.get(s.task.id) ?? 0, runsNow.find((r) => r.taskId === s.task.id) ?? null, pending.get(s.task.id) ?? 0, asked))}
+      tasks={onBoard.map((s) => ({ ...taskTile(s, all, qCount.get(s.task.id) ?? 0, runsNow.find((r) => r.taskId === s.task.id) ?? null, pending.get(s.task.id) ?? 0, asked), ...(s.task.doneAt ? { leaving: true } : {}) }))}
       groups={groups.map((g) => ({ id: g.id, name: g.name, color: g.color, x: g.x, y: g.y, w: g.w, h: g.h, members: g.members, auto: g.auto, lane: g.lane }))}
       projects={b.projects.map((p) => ({ id: p.id, name: p.name, color: p.color, weight: p.weight, language: p.language, companyId: p.companyId }))}
       companies={b.companies.map((c) => ({ id: c.id, name: c.name, sphere: c.sphere, note: c.note, ended: !!c.endedAt }))}

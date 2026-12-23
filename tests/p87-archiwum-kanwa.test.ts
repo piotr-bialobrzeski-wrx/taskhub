@@ -47,6 +47,14 @@ describe.skipIf(!DB)("porcje archiwum z bazy", async () => {
     expect((await repo.archivePage(owner, "2026-10-01T09:00:00Z")).tasks).toEqual([]);
   });
 
+  it("paczka 88: najnowsze zadanie z mikrosekundami nie wypada z pierwszej porcji", async () => {
+    const t = await repo.createTask(owner, { title: "Świeżo zrobione", steps: [{ title: "K" }] });
+    await sql()`update tasks set done_at = '2026-12-20T10:00:00.968497Z' where id = ${t.id}`;
+    const p = await repo.archivePage(owner, "2026-12-20T10:00:01Z");
+    expect(p.tasks.map((x) => x.title)).toEqual(["Świeżo zrobione"]);
+    await sql()`delete from tasks where id = ${t.id}`;
+  });
+
   it("szukanie w całym archiwum, bez kosza i otwartych", async () => {
     const hits = await repo.archivePage(owner, "2026-12-31T00:00:00Z", "zrobione 3");
     expect(hits.tasks.map((t) => t.title)).toEqual(["Zrobione 3"]);

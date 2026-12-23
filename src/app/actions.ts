@@ -879,8 +879,8 @@ async function archTiles(ownerId: string, tasks: Awaited<ReturnType<typeof repo.
 }
 export async function archivePageAction(before: string | null, q = ""): Promise<ArchPage> {
   const o = await requireOwner();
-  // zadania ukończone w ostatnich minutach stoją jeszcze na kanwie (ta sama reguła co na stronie głównej)
-  const now = Date.now(), start = before && !Number.isNaN(Date.parse(before)) ? before : new Date(now - 5 * 60_000 + 1).toISOString();
+  // paczka 88: ukończone od razu są w archiwum, więc pierwsza porcja zaczyna się od teraz (kursor „przed” jest wyłączny)
+  const now = Date.now(), start = before && !Number.isNaN(Date.parse(before)) ? before : new Date(now + 1000).toISOString();
   const page = await repo.archivePage(o.id, start, q.slice(0, 120));
   const done = page.tasks.filter((t) => t.doneAt && isArchivedDone(t.doneAt, now));
   return { items: await archTiles(o.id, done, (t) => t.doneAt!, () => null), next: page.next };

@@ -33,12 +33,14 @@ export const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀
 export const tokens = (q: string) => norm(q).split(/\s+/).filter(Boolean);
 export const matches = (hay: string, words: string[]) => words.every((w) => hay.includes(w));
 
-// ukończone przed dzisiejszą północą idą do archiwum; dzisiejsze zostają na kanwie
-// ukończone zadanie schodzi z kanwy do archiwum po 5 minutach (chwila na „jednak wracam”); nowy niezrobiony krok albo cofnięcie kroku wyciąga je z powrotem
-export const ARCHIVE_AFTER_MS = 5 * 60_000;
-export function isArchivedDone(doneAt: string | null, now = Date.now()): boolean {
-  if (!doneAt) return false;
-  return now - new Date(doneAt).getTime() >= ARCHIVE_AFTER_MS;
+// paczka 88: ukończone zadanie od razu należy do archiwum (wcześniej czekało 5 minut na kanwie); nowy niezrobiony krok albo cofnięcie kroku wyciąga je z powrotem
+export function isArchivedDone(doneAt: string | null, _now = Date.now()): boolean {
+  return !!doneAt;
+}
+// przez tę chwilę po zamknięciu kanwa dostaje zadanie jeszcze raz (leaving), żeby kafelek zmalał i poleciał do przycisku Archiwum
+export const FLY_WINDOW_MS = 10 * 60_000;
+export function isLeaving(doneAt: string | null, now = Date.now()): boolean {
+  return !!doneAt && now - new Date(doneAt).getTime() < FLY_WINDOW_MS;
 }
 
 export type Section = { kind: SearchKind; items: SearchItem[]; more: number };
