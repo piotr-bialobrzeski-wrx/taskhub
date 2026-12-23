@@ -6,7 +6,7 @@ import { doneWithTime, patchStep, setDoneTime } from "@/app/actions";
 import { Picker } from "@/components/canvas/widgets";
 import { GrowTextarea, refitOnWidth } from "@/components/GrowTextarea";
 import { Icon } from "@/components/canvas/ui";
-import { DECISION_TITLE_RE, isGoogleApp, TOOL_LABELS } from "@/lib/schema";
+import { DECISION_TITLE_RE, TOOL_LABELS } from "@/lib/schema";
 import { SPENT_CHIPS, fmtMin, parseSpent } from "@/lib/time";
 
 type Patch = Parameters<typeof patchStep>[2];
@@ -69,18 +69,16 @@ export function InlineText({ taskId, stepId, field, value, as, placeholder, show
 
 export type StepConnection = { id: string; label: string; app: string; account: string | null; company: string | null; sphere: "work" | "private"; active: boolean };
 
-// z jakiego konta poleci wysyłka: wybór w nagłówku karty publikacji (jak priorytet w pasku panelu); tylko konta tej aplikacji
-export function ConnectionHead({ taskId, stepId, app, connectionId, connections, company }: { taskId: string; stepId: string; app: string; connectionId: string | null; connections: StepConnection[]; company: string | null }) {
-  const [, start] = useTransition();
-  // konto Google („google-widelab”) obsługuje pocztę, kalendarz i Dysk, więc jest do wyboru także dla tych aplikacji
-  const conns = connections.filter((c) => (c.app === app || (isGoogleApp(app) && c.app === "google")) && (c.active || c.id === connectionId));
-  const cur = connections.find((c) => c.id === connectionId) ?? null;
-  const auto = `agent wybierze konto${company ? ` · ${company}` : ""}`;
-  const text = (c: StepConnection) => `${c.label}${c.account ? ` · ${c.account}` : ""}${c.company ? ` · ${c.company}` : c.sphere === "private" ? " · prywatne" : ""}`;
-  if (!conns.length) return <span className="pub-acc" title="Brak konta tej aplikacji w rejestrze połączeń (Ustawienia → Połączenia)">{cur ? text(cur) : auto}</span>;
+// paczka 88: z jakiego konta poleci wysyłka: lista w nagłówku szkicu, zawsze z jednym kontem zaznaczonym (sugerowanym albo wybranym);
+// wybór zapisuje się w kroku (zgoda na szkic dotyczy tego konta), a bez wyboru zgoda zapisuje sugerowane
+export function AccountPicker({ taskId, stepId, options, pick, pinned }: { taskId: string; stepId: string; options: { id: string; label: string }[]; pick: string | null; pinned: boolean }) {
+  const [pending, start] = useTransition();
+  const cur = options.find((o) => o.id === pick) ?? null;
   return (
-    <Picker cls="head" title="Z którego konta to poleci (rejestr połączeń w ustawieniach)" trigger={<span className="pp-t">{cur ? text(cur) : auto}</span>} onPick={(k) => start(() => patchStep(taskId, stepId, { connectionId: k || null }))}
-      options={[...conns.map((c) => ({ key: c.id, on: c.id === connectionId, node: <span>{text(c)}{c.active ? "" : " · nie działa"}</span> })), { key: "", on: !connectionId, node: <span>agent wybierze (według firmy zadania)</span> }]} />
+    <Picker cls={"head acc" + (pending ? " busy" : "")} title={pinned ? "Z którego konta to poleci: zmień, jeśli trzeba" : "Z którego konta to poleci: konto sugerowane, zmień, jeśli trzeba"}
+      trigger={<span className="pp-t">{cur ? cur.label : "wybierz konto"}{cur && !pinned ? <span className="sub"> · sugerowane</span> : null}</span>}
+      onPick={(k) => { if (k && (k !== pick || !pinned)) start(() => patchStep(taskId, stepId, { connectionId: k })); }}
+      options={options.map((o) => ({ key: o.id, on: o.id === pick, node: <span>{o.label}</span> }))} />
   );
 }
 

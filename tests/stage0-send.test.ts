@@ -130,14 +130,17 @@ describe.skipIf(!DB)("poprawki wysyłki (baza)", async () => {
     expect((await get(a.taskId, a.stepId)).approvedAt).toBeNull();
   });
 
-  it("bieg wysyłki: dwa konta tej aplikacji bez wskazanego połączenia = odmowa; konektor tylko innej firmy = odmowa z nazwą firmy", async () => {
+  it("bieg wysyłki: dwa konta tej aplikacji bez wskazanego połączenia = jedno sugerowane konto (paczka 88); konektor tylko innej firmy = odmowa z nazwą firmy", async () => {
     await sql()`delete from tasks where owner_id = ${owner}`;
     await repo.upsertBridgeConnections(owner, "mini", [{ name: "claude.ai Slack", ok: true }, { name: "slack-druga", ok: true }]);
-    const a = await withDraft("Dwa konta Slacka", "slack", [slack()]);
-    const r = await postRun({ bridge: "mini", v: 2, kind: "send" });
-    expect(r.status).toBe(422);
-    expect((await r.json()).error).toContain("jest kilka kont");
-    expect((await get(a.taskId, a.stepId)).approvedAt).toBeNull();
+    const a0 = await withDraft("Dwa konta Slacka", "slack", [slack()]);
+    const r0 = await postRun({ bridge: "mini", v: 2, kind: "send" });
+    expect(r0.status).toBe(200);
+    const j0 = await r0.json();
+    expect(j0.servers).toHaveLength(1);
+    expect((await patch(j0.run.id, { outcome: "stopped" })).status).toBe(200);
+    await sql()`delete from tasks where id = ${a0.taskId}`;
+    const a = await withDraft("Konto innej firmy", "slack", [slack()]);
     const F = await repo.createCompany(owner, `Klient ${Date.now()}`);
     await repo.upsertBridgeConnections(owner, "mini", [{ name: "claude.ai Slack", ok: true }]);
     await sql()`update connections set company_id = ${F.id} where owner_id = ${owner} and source = 'bridge'`;

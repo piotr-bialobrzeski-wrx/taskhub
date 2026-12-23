@@ -235,49 +235,78 @@ export function gitSend(blocks: Block[] | null | undefined, d: Draft): GitSend |
   return { repo, branch, message, files, push: d.target.action === "push", diffs };
 }
 
-// konektory (nazwy serwerów MCP tak, jak pisze je `claude mcp list`) dla biegu wysyłki: połączenie kroku, gdy to konektor z mostka;
-// inaczej działające konektory mostka tej aplikacji, z tego komputera i z firmy zadania (nigdy z innej firmy); pusta lista = nie wysyłamy
-export function sendServers(conns: Connection[], t: { app: string; connectionId: string | null; host: string | null; companyId: string | null }): string[] {
+// konektory (nazwy serwerów MCP tak, jak pisze je `claude mcp list`) dla biegu wysyłki. Jedno liczenie konta dla karty, zgody, biegu wysyłki
+// i zapisu szkicu (paczka 88): accountChoice daje konta do wyboru i jedno sugerowane, sendServers wysyła sugerowanym (albo wskazanym w kroku)
+const serverOf = (c: Connection) => String(c.meta.server ?? c.label);
+// słowa w nazwie konta, które nic nie mówią o koncie (sama aplikacja albo dostawca): „slack-widelab” → „widelab”
+const NOISE = new Set(["slack", "claude", "google", "gmail", "mail", "drive", "calendar", "clickup", "github", "figma", "mural", "code", "mcp", "com", "app"]);
+const hintWords = (c: Connection) => [serverOf(c), c.label, c.account ?? ""].join(" ").toLowerCase().split(/[^a-z0-9ąćęłńóśźż]+/).filter((w) => w.length >= 4 && !NOISE.has(w));
+export type AccountTarget = { app: string; connectionId: string | null; host: string | null; companyId: string | null; where?: string | null };
+// options: działające konektory tej aplikacji (konta Google także dla poczty, kalendarza i Dysku), po jednym na nazwę serwera;
+// pick: konto, którym poleci wysyłka: wskazane w kroku, nazwane w szkicu (target.app = „slack-widelab”), albo sugerowane według firmy zadania,
+// słów z „dokąd” (np. widelabstudio.slack.com) i dokładnej aplikacji; pinned = wybór Piotra albo agenta, nie podpowiedź
+export type AccountChoice = { options: Connection[]; pick: Connection | null; pinned: boolean; pool: Connection[] };
+export function accountChoice(conns: Connection[], t: AccountTarget): AccountChoice {
   const live = conns.filter((c) => c.source === "bridge" && c.state === "active");
-  const name = (c: Connection) => String(c.meta.server ?? c.label);
-  const want = appKey(t.app);
+  const want = appKey(t.app), google = isGoogleApp(t.app);
+  const ofApp = (c: Connection) => appKey(c.app) === want || (google && appKey(c.app) === "google");
+  // konektory tego komputera, gdy zgłosił swoją listę (inny Mac ma inne konektory)
+  const here = (xs: Connection[]) => (t.host && live.some((c) => c.host === t.host) ? xs.filter((c) => c.host === t.host) : xs);
+  const uniq = (xs: Connection[]) => xs.filter((c, i) => xs.findIndex((x) => serverOf(x).toLowerCase() === serverOf(c).toLowerCase()) === i);
+  const options = uniq(here(live.filter(ofApp)));
   const step = t.connectionId ? conns.find((c) => c.id === t.connectionId) ?? null : null;
   let pool: Connection[];
-  if (step?.source === "bridge") pool = live.filter((c) => c.id === step.id);
+  let pinned = true;
+  if (step?.source === "bridge") pool = live.filter((c) => serverOf(c).toLowerCase() === serverOf(step).toLowerCase());   // ten sam serwer na każdym Macu
   else if (step) {
     // połączenie wpisane ręcznie (np. konektor w Claude): ten sam konektor na Macu po nazwie, albo ta sama aplikacja i to samo konto lub firma
-    const same = live.filter((c) => c.label.toLowerCase() === step.label.toLowerCase() || name(c).toLowerCase() === step.label.toLowerCase());
+    const same = live.filter((c) => c.label.toLowerCase() === step.label.toLowerCase() || serverOf(c).toLowerCase() === step.label.toLowerCase());
     pool = same.length ? same : live.filter((c) => appKey(c.app) === appKey(step.app) && ((!!step.account && c.account === step.account) || (!!step.companyId && c.companyId === step.companyId)));
   } else {
-    const byApp = live.filter((c) => appKey(c.app) === want);
-    const mine = t.companyId ? byApp.filter((c) => c.companyId === t.companyId) : [];
-    // bez konektora firmy zadania: tylko nieprzypisany do żadnej firmy, a do zadania firmowego nigdy prywatny
-    pool = mine.length ? mine : byApp.filter((c) => !c.companyId && !(t.companyId && c.sphere === "private"));
+    // szkic nazywa konkretne połączenie („slack-widelab”, „claude.ai Slack”), a nie samą aplikację („slack”): to jest wybór konta
+    const l = t.app.trim().toLowerCase();
+    const named = l && l !== want ? live.filter((c) => serverOf(c).toLowerCase() === l || (c.label.toLowerCase() === l && c.label.toLowerCase() !== appKey(c.label))) : [];
+    if (named.length) pool = named;
+    else {
+      pinned = false;
+      const byApp = live.filter(ofApp);
+      const mine = t.companyId ? byApp.filter((c) => c.companyId === t.companyId) : [];
+      // bez konektora firmy zadania: tylko nieprzypisany do żadnej firmy, a do zadania firmowego nigdy prywatny
+      pool = mine.length ? mine : byApp.filter((c) => !c.companyId && !(t.companyId && c.sphere === "private"));
+    }
   }
-  // konektory tego komputera, gdy zgłosił swoją listę (inny Mac ma inne konektory)
-  if (t.host && live.some((c) => c.host === t.host)) pool = pool.filter((c) => c.host === t.host);
-  // ten sam konektor dwa razy, z konta Claude („claude.ai ClickUp”) i z folderu z narzędziami („clickup”): bez wskazania w kroku
-  // wysyła konektor z Claude, jak przed folderami, zamiast pytać o konto; serwery o innych nazwach (np. „slack-druga”) to dalej osobne konta
-  if (!step && pool.length > 1) {
-    const ai = pool.filter((c) => c.provider === "claude"), base = ai[0] ? name(ai[0]).replace(/^claude\.ai\s+/i, "").toLowerCase() : "";
-    if (ai.length === 1 && pool.every((c) => c === ai[0] || name(c).toLowerCase() === base)) pool = ai;
+  pool = uniq(here(pool));
+  // ten sam konektor dwa razy, z konta Claude („claude.ai ClickUp”) i z folderu z narzędziami („clickup”): sugeruje konektor z Claude
+  if (!pinned && pool.length > 1) {
+    const ai = pool.filter((c) => c.provider === "claude"), base = ai[0] ? serverOf(ai[0]).replace(/^claude\.ai\s+/i, "").toLowerCase() : "";
+    if (ai.length === 1 && pool.every((c) => c === ai[0] || serverOf(c).toLowerCase() === base)) pool = ai;
   }
-  return [...new Set(pool.map(name))];
+  let pick = pool[0] ?? null;
+  if (!pinned && pool.length > 1) {
+    // podpowiedź: słowo z nazwy konta w „dokąd” (widelabstudio.slack.com → slack-widelab), potem dokładna aplikacja przed kontem Google
+    const where = (t.where ?? "").toLowerCase();
+    pick = (where && pool.find((c) => hintWords(c).some((w) => where.includes(w)))) || pool.find((c) => appKey(c.app) === want) || pool[0];
+  }
+  return { options: uniq([...options, ...pool]), pick, pinned, pool };
+}
+export function sendServers(conns: Connection[], t: AccountTarget): string[] {
+  const ch = accountChoice(conns, t);
+  // wskazane w kroku: wszystkie pasujące (ręczny wpis może pasować do kilku); inaczej jedno konto, to samo, które pokazuje karta
+  return [...new Set((t.connectionId ? ch.pool : ch.pick ? [ch.pick] : []).map(serverOf))];
 }
 
 // czemu mostek nie wyśle szkicu do tej aplikacji; ta sama odpowiedź w set_blocks, na karcie, przy zgodzie i w biegu wysyłki (null = wyśle).
-// none: żadnego konektora (google = konta Google na Macu, gdy cel to poczta, kalendarz albo Dysk: Piotr wybiera jedno w nagłówku karty);
-// many: kilka kont, a krok nie wskazuje żadnego; elsewhere: konektor jest, ale przypisany do innej firmy niż zadanie
+// none: żadnego konektora (google = konta Google na Macu, gdy cel to poczta, kalendarz albo Dysk);
+// many: kilka kont, a krok nie wskazuje żadnego (od paczki 88 nie występuje: zawsze jest konto sugerowane); elsewhere: konektor jest, ale przypisany do innej firmy niż zadanie
 export type ConnectorProblem = { kind: "none"; named: string | null; google: string[] } | { kind: "many"; servers: string[] } | { kind: "elsewhere"; labels: string[]; companyIds: string[] };
-export function connectorProblem(conns: Connection[], t: { app: string; connectionId: string | null; host: string | null; companyId: string | null }): ConnectorProblem | null {
+export function connectorProblem(conns: Connection[], t: AccountTarget): ConnectorProblem | null {
   const servers = sendServers(conns, t);
-  if (servers.length > 1 && !t.connectionId) return { kind: "many", servers };
   if (servers.length) return null;
   const named = t.connectionId ? conns.find((c) => c.id === t.connectionId)?.label ?? null : null;
   const live = conns.filter((c) => c.source === "bridge" && c.state === "active");
   const here = !!t.host && live.some((c) => c.host === t.host);
   const onHost = (c: Connection) => !here || c.host === t.host;
-  const elsewhere = named ? [] : live.filter((c) => appKey(c.app) === appKey(t.app) && onHost(c) && !!c.companyId && c.companyId !== t.companyId);
+  const elsewhere = named ? [] : live.filter((c) => (appKey(c.app) === appKey(t.app) || (isGoogleApp(t.app) && appKey(c.app) === "google")) && onHost(c) && !!c.companyId && c.companyId !== t.companyId);
   if (elsewhere.length) return { kind: "elsewhere", labels: elsewhere.map((c) => c.label), companyIds: [...new Set(elsewhere.map((c) => c.companyId!))] };
   const google = isGoogleApp(t.app) ? live.filter((c) => appKey(c.app) === "google" && onHost(c)).map((c) => String(c.meta.server ?? c.label)) : [];
   return { kind: "none", named, google: [...new Set(google)] };
@@ -299,7 +328,7 @@ export function connectorNote(p: ConnectorProblem, app: string, task: { firm: st
   return `Konektor ${q(p.labels)} na Macu jest przypisany do firmy ${task.firm ?? "innej firmy"}, a to zadanie ${task.companyId ? "jest innej firmy" : "nie ma firmy"}. Wybierz połączenie w nagłówku karty albo przypisz zadanie do projektu tej firmy.`;
 }
 // ostrzeżenie na karcie szkicu i przy zgodzie: czemu mostek nie wyśle tego szkicu (null = wyśle); nieznana aplikacja liczy się jak brak konektora
-export function connectorIssue(conns: Connection[], companies: { id: string; name: string }[], t: { app: string; connectionId: string | null; companyId: string | null }): string | null {
+export function connectorIssue(conns: Connection[], companies: { id: string; name: string }[], t: { app: string; connectionId: string | null; companyId: string | null; where?: string | null }): string | null {
   const p = !knownApp(conns, t.app) ? { kind: "none" as const, named: null, google: [] } : connectorProblem(conns, { ...t, host: null });
   if (!p) return null;
   const firm = p.kind === "elsewhere" ? [...new Set(p.companyIds.map((id) => companies.find((c) => c.id === id)?.name ?? "innej firmy"))].join(", ") : null;

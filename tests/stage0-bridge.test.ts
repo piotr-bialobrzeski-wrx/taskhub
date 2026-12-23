@@ -115,15 +115,16 @@ describe("bieg wysyłki: commit z aplikacji i dobór konektora", () => {
     ];
     const t = (app: string, o: Partial<{ connectionId: string | null; host: string | null; companyId: string | null }> = {}) => ({ app, connectionId: null, host: null, companyId: null, ...o });
     expect(connectorProblem(conns, t("figma"))).toEqual({ kind: "none", named: null, google: [] });
-    expect(connectorProblem(conns, t("gmail"))).toEqual({ kind: "none", named: null, google: ["google-widelab"] });
-    expect(connectorProblem(conns, t("sheets"))).toMatchObject({ kind: "none", google: ["google-widelab"] });
-    expect(connectorProblem(conns, t("slack"))).toEqual({ kind: "many", servers: ["claude.ai Slack", "slack-bee"] });
+    // paczka 88: konto Google jest kontem do wyboru dla poczty i Arkuszy, a przy kilku kontach jedno jest sugerowane (bez pytania)
+    expect(connectorProblem(conns, t("gmail"))).toBeNull();
+    expect(connectorProblem(conns, t("sheets"))).toBeNull();
+    expect(connectorProblem(conns, t("slack"))).toBeNull();
     expect(connectorProblem(conns, t("slack", { connectionId: "s2" }))).toBeNull();
     expect(connectorProblem(conns, t("clickup"))).toEqual({ kind: "elsewhere", labels: ["clickup"], companyIds: ["A"] });
     expect(connectorProblem(conns, t("clickup", { companyId: "A" }))).toBeNull();
     expect(connectorProblem(conns, t("clickup", { companyId: "B" }))).toMatchObject({ kind: "elsewhere" });
     // inny komputer zgłosił swoje konektory: liczą się tylko jego
-    expect(connectorProblem(conns, t("slack", { host: "mini" }))).toMatchObject({ kind: "many" });
+    expect(connectorProblem(conns, t("slack", { host: "mini" }))).toBeNull();
     expect(connectorProblem([...conns, c({ id: "s9", host: "praca", label: "slack-praca", meta: { server: "slack-praca" } })], t("slack", { host: "praca" }))).toBeNull();
     expect(knownApp(conns, "clickup")).toBe(true);
     expect(knownApp(conns, "E-mail")).toBe(true);

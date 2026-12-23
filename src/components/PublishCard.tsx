@@ -15,7 +15,7 @@ import { ComparePair, CompareSide } from "@/components/ComparePair";
 import { PendingButton } from "@/components/Pending";
 import { RichField } from "@/components/RichField";
 import { Markdown } from "@/lib/markdown";
-import type { StepConnection } from "@/components/StepFields";
+import { AccountPicker, type StepConnection } from "@/components/StepFields";
 import { Activity } from "@/components/Activity";
 import { CopyButton } from "@/components/CopyButton";
 import { isHttpUrl, isLocalPath, safeHref } from "@/lib/safeurl";
@@ -58,8 +58,10 @@ const openBtn = (l: { label: string; url: string } | null) => l && isHttpUrl(l.u
 // issue: czemu mostek nie wyśle tego szkicu (brak konektora na Macu, kilka kont, konektor innej firmy); karta ostrzega, przycisk zgody nie działa
 // before: obecna treść rzeczy, którą szkic zmienia (stepcard.beforeOf); wtedy obecna i nowa wersja stoją obok siebie ze zmianami podświetlonymi
 // redo (paczka 51): przy kroku czeka prośba Piotra z czatu, więc szkic jest nieaktualny i przycisk zgody nie działa, aż agent przygotuje nową wersję
-export function PublishCard({ t, s, mode, aiOn, ownerName, link, connections, company, activity, waitsOn = [], issue = null, before = null, redo = false }: {
-  t: Task; s: Step; mode: CardMode; aiOn: boolean; ownerName: string; link: string | null; connections: StepConnection[]; company: string | null; activity?: TileActivity | null; waitsOn?: string[]; issue?: string | null;
+// account (paczka 88): konta do wyboru w nagłówku szkicu przed decyzją, jedno zaznaczone (pick), pinned = wybrane w kroku albo nazwane w szkicu
+export type AccountPick = { options: { id: string; label: string }[]; pick: string | null; pinned: boolean };
+export function PublishCard({ t, s, mode, aiOn, ownerName, link, connections, company, activity, waitsOn = [], issue = null, account: accPick = null, before = null, redo = false }: {
+  t: Task; s: Step; mode: CardMode; aiOn: boolean; ownerName: string; link: string | null; connections: StepConnection[]; company: string | null; activity?: TileActivity | null; waitsOn?: string[]; issue?: string | null; account?: AccountPick | null;
   before?: Extract<Block, { type: "free" }> | null; redo?: boolean;
 }) {
   const { drafts, chosen, rejected, multi } = optionsOf(s);
@@ -213,8 +215,8 @@ export function PublishCard({ t, s, mode, aiOn, ownerName, link, connections, co
         <span className="tool-dot" style={{ ["--c" as string]: toolColor(app) }} />
         <span className="pub-t">{pick && !stays ? <b>{dest?.name ?? name}</b> : head}</span>
         <span className="sp" />
-        {/* paczka 15, punkt 12: bez wyboru konta przed decyzją (konto dobiera agent; zmiana w „Szczegółach technicznych”); po wysyłce zostaje zapis, którym kontem */}
-        {mode === "proposed" || mode === "parked" ? null : account ? <span className="pub-acc">{account}</span> : null}
+        {/* paczka 88: przed decyzją lista kont z jednym zaznaczonym (sugerowane albo wybrane); po wysyłce zostaje zapis, którym kontem */}
+        {mode === "proposed" || mode === "parked" ? (accPick && !old ? <AccountPicker taskId={t.id} stepId={s.id} options={accPick.options} pick={accPick.pick} pinned={accPick.pinned} /> : null) : account ? <span className="pub-acc">{account}</span> : null}
         {openBtn(tl)}
         {mode === "sent" && sentHref ? <a className="btn ico" href={sentHref} target="_blank" rel="noopener" title={sentHref}>{openLabel(normalizeTool(app))}<Icon k="ext" size={13} sw={1.6} /></a> : null}
         {mode === "sent" && s.filePath ? <CopyButton text={s.filePath} label="Kopiuj ścieżkę" /> : null}

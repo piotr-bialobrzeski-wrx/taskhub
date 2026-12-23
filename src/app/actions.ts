@@ -17,7 +17,7 @@ import { nextStepLayout, STEP_SIZE } from "@/lib/canvas/layout";
 import { intake, uploads } from "@/lib/intake";
 import { shortTitle, type Queue } from "@/lib/auto";
 import { fmtTime } from "@/lib/clock";
-import { connectorIssue, isGitDraft } from "@/lib/bridge";
+import { accountChoice, connectorIssue, isGitDraft } from "@/lib/bridge";
 import { approveRefusal, draftOf, draftsOf, isExternalApp, isLocalFile, isPromptDraft, parseSheetRows, shownSig, wasSent, withRows, type Draft, type SheetRows } from "@/lib/agent/approval";
 import { parseClock } from "@/lib/sheet-month";
 import { workSummary } from "@/lib/agent/work";
@@ -305,10 +305,16 @@ export async function approveStep(taskId: string, stepId: string, fd?: FormData)
   // szkic, którego mostek nie wyśle (brak konektora tej aplikacji na Macu, kilka kont, konektor innej firmy): zgoda nic by nie dała, Piotr czyta czemu
   if (d0 && destOf(step)?.kind === "send") {
     const [conns, projects, companies] = await Promise.all([repo.listConnections(o.id), repo.listProjects(o.id), repo.listCompanies(o.id)]);
-    const issue = connectorIssue(conns, companies, { app: d0.target.app, connectionId: step.connectionId, companyId: projects.find((p) => p.id === task.projectId)?.companyId ?? null });
+    const where = { app: d0.target.app, connectionId: step.connectionId, companyId: projects.find((p) => p.id === task.projectId)?.companyId ?? null, where: d0.target.where ?? null };
+    const issue = connectorIssue(conns, companies, where);
     if (issue) {
       await repo.addChat(o.id, taskId, "agent", `Nie zatwierdziłem „${shortTitle(step.title, 60)}”: ${issue}`, { stepId });
       refresh(taskId); return;
+    }
+    // paczka 88: zgoda dotyczy konta z nagłówka karty; sugerowane konto zapisuje się w kroku, żeby Mac wysłał dokładnie z niego
+    if (!step.connectionId) {
+      const ch = accountChoice(conns, { ...where, host: null });
+      if (ch.pick && !ch.pinned) { await repo.updateStep(stepId, { connectionId: ch.pick.id }); step.connectionId = ch.pick.id; }
     }
   }
   if (await repo.approveDraft(o.id, stepId, { body: edited, seen, option, rows })) {

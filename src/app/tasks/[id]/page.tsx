@@ -6,14 +6,14 @@ import * as repo from "@/lib/repo";
 import { bundle } from "@/lib/services";
 import { composeStatic } from "@/lib/agent/compose";
 import { breakdownPrompt, handoffPrompt, claudeUrl } from "@/lib/agent/handoff";
-import { AGENT_LABELS, agentKey, DECISION_TITLE_RE, EXTERNAL_TOOLS, isOwnerStep, needsOwnerCard, sphereOf, toolLabel, type Block, type Question, type Step, type Task } from "@/lib/schema";
+import { AGENT_LABELS, agentKey, DECISION_TITLE_RE, EXTERNAL_TOOLS, isOwnerStep, needsOwnerCard, sphereOf, toolLabel, type Block, type Connection, type Question, type Step, type Task } from "@/lib/schema";
 import { agentMinOf, estOf, fmtMin, remainEst, spentMin, taskAgent, taskSpent, todayISO } from "@/lib/time";
 import { isComplete } from "@/lib/priority";
 import { availableProviders } from "@/lib/ai";
 import { externalLink } from "@/lib/links";
 import { fileName, isHttpUrl, safeHref, thumbSrc } from "@/lib/safeurl";
 import { bridgeHold, bridgeLabel, busyWith, noStepsWho, queueWho, shortTitle, type Worker } from "@/lib/auto";
-import { BRIDGE_ALIVE_MS, CLOUD_STALE_MIN, connectorIssue, protocolOf } from "@/lib/bridge";
+import { accountChoice, BRIDGE_ALIVE_MS, CLOUD_STALE_MIN, connectorIssue, protocolOf } from "@/lib/bridge";
 import { draftOf, draftsOf, optionsOf, wasSent } from "@/lib/agent/approval";
 import { liveActivity, liveKey } from "@/lib/live";
 import { openRuns, runFor, runForStep } from "@/lib/parallel";
@@ -41,7 +41,7 @@ import { agentBarOf, doerOf, wantedAgent } from "@/lib/agent/runner";
 import { Icon, plural } from "@/components/canvas/ui";
 import { DueControl, PrioPicker, ProjectPicker } from "@/components/canvas/widgets";
 import { projColor } from "@/components/canvas/ui";
-import { PublishCard, cardModeOf } from "@/components/PublishCard";
+import { PublishCard, cardModeOf, type AccountPick } from "@/components/PublishCard";
 import { MonthDays } from "@/components/MonthDays";
 import { monthView } from "@/lib/sheet-month";
 import { dayKey } from "@/lib/clock";
@@ -219,9 +219,20 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const issueOf = (s: Step): string | null => {
     const m = cardModeOf(s), raw = draftOf(s)?.target.app;
     if (!raw || !s.needsApproval || (m !== "proposed" && m !== "parked") || destOf(s)?.kind !== "send") return null;
-    return connectorIssue(b.connections, b.companies, { app: raw, connectionId: s.connectionId, companyId: cur.project?.companyId ?? null });
+    return connectorIssue(b.connections, b.companies, { app: raw, connectionId: s.connectionId, companyId: cur.project?.companyId ?? null, where: draftOf(s)?.target.where ?? null });
   };
-  t.steps.forEach((s, i) => { panels[s.id] = <StepPanel t={t} s={s} state={stateOf(s)} facts={factsPerStep[i]} attachments={attachments} aiOn={aiOn} rules={b.rules} samples={b.samples} origin={origin} waits={waits.length > 0} companyId={cur.project?.companyId ?? null} company={company} connections={connections} ctx={ctx} ownerName={o.name?.split(" ")[0] || "Ty"} activity={tiles[i].activity} runId={w.run?.stoppable ? w.run.runId ?? null : null} oldMac={protocolOf(bridge.meta.v) < 2} macAlive={bridge.alive} issue={issueOf(s)} model={modelOf(s)} project={cur.project?.name ?? null} prev={prevBlocks.get(s.id) ?? null} redo={redoOf(pending, t.id, s.id, w.run)} />; });
+  // paczka 88: konto wysyłki w nagłówku szkicu: zawsze lista kont tej aplikacji z jednym sugerowanym (to samo liczenie co zgoda i wysyłka z Maca)
+  const accountOf = (s: Step): AccountPick | null => {
+    const m = cardModeOf(s), d = draftOf(s);
+    if (!d || !s.needsApproval || (m !== "proposed" && m !== "parked") || destOf(s)?.kind !== "send") return null;
+    const ch = accountChoice(b.connections, { app: d.target.app, connectionId: s.connectionId, host: null, companyId: cur.project?.companyId ?? null, where: d.target.where ?? null });
+    const opts = ch.options.filter((c) => c.sphere === sphere || c.id === ch.pick?.id);
+    if (!opts.length) return null;
+    const firm = (c: Connection) => (c.companyId ? b.companies.find((x) => x.id === c.companyId)?.name ?? null : c.sphere === "private" ? "prywatne" : null);
+    const label = (c: Connection) => [String(c.meta.server ?? c.label), c.account, firm(c)].filter(Boolean).join(" · ");
+    return { options: opts.map((c) => ({ id: c.id, label: label(c) })), pick: ch.pick?.id ?? null, pinned: ch.pinned };
+  };
+  t.steps.forEach((s, i) => { panels[s.id] = <StepPanel t={t} s={s} state={stateOf(s)} facts={factsPerStep[i]} attachments={attachments} aiOn={aiOn} rules={b.rules} samples={b.samples} origin={origin} waits={waits.length > 0} companyId={cur.project?.companyId ?? null} company={company} connections={connections} ctx={ctx} ownerName={o.name?.split(" ")[0] || "Ty"} activity={tiles[i].activity} runId={w.run?.stoppable ? w.run.runId ?? null : null} oldMac={protocolOf(bridge.meta.v) < 2} macAlive={bridge.alive} issue={issueOf(s)} account={accountOf(s)} model={modelOf(s)} project={cur.project?.name ?? null} prev={prevBlocks.get(s.id) ?? null} redo={redoOf(pending, t.id, s.id, w.run)} />; });
   month?.cells.forEach((c) => { if (c.step) dayCards[c.step.id] = panels[c.step.id]; });
 
   const lc = await liveConfig(o.id);   // paczka 60: kanał sygnału w chwili zmiany
@@ -244,10 +255,10 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   );
 }
 
-function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, origin, waits, companyId, company, connections, ctx, ownerName, activity, runId, oldMac, macAlive, issue, model, project, prev, redo }: {
+function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, origin, waits, companyId, company, connections, ctx, ownerName, activity, runId, oldMac, macAlive, issue, account, model, project, prev, redo }: {
   t: Task; s: Step; state: string; facts: Awaited<ReturnType<typeof repo.listFacts>>; attachments: Awaited<ReturnType<typeof repo.listAttachments>>;
   aiOn: boolean; rules: Awaited<ReturnType<typeof repo.listRules>>; samples: Awaited<ReturnType<typeof repo.listSamples>>; origin: string; waits: boolean; companyId: string | null; company: string | null;
-  connections: StepConnection[]; ctx: { color: string; text: string }; ownerName: string; activity: TileActivity | null; runId: string | null; oldMac: boolean; macAlive: boolean; issue: string | null;
+  connections: StepConnection[]; ctx: { color: string; text: string }; ownerName: string; activity: TileActivity | null; runId: string | null; oldMac: boolean; macAlive: boolean; issue: string | null; account: AccountPick | null;
   model: (StepModelInfo & { now: string }) | null; project: string | null; prev: Block[] | null; redo: Redo | null;
 }) {
   // grafiki kroku (paczka 27): tylko przypisane przy rozpisaniu; krok sprzed przypisywania pokazuje tylko swoje (podgląd prototypu),
@@ -360,7 +371,7 @@ function StepPanel({ t, s, state, facts, attachments, aiOn, rules, samples, orig
       </div>}
       {s.tool === "file" && s.status === "todo" && oldMac ? <div className="note">Ten krok zapisze plik aplikacja Task Hub na Macu od wersji 0.1.7. Zaktualizuj ją w menu aplikacji.</div> : null}
       {backNote ? <div className="note"><b>Ostatnia wysyłka nie poszła.</b> {backNote.body}</div> : null}
-      {mode ? <PublishCard t={t} s={s} mode={mode} aiOn={aiOn} ownerName={ownerName} link={link ?? null} connections={connections} company={company} activity={activity} issue={issue} redo={redoOn}
+      {mode ? <PublishCard t={t} s={s} mode={mode} aiOn={aiOn} ownerName={ownerName} link={link ?? null} connections={connections} company={company} activity={activity} issue={issue} account={account} redo={redoOn}
         waitsOn={t.steps.filter((x) => s.dependsOn.includes(x.id) && x.status !== "done").map((x) => `${String(t.steps.indexOf(x) + 1).padStart(2, "0")} „${x.title}”`)} before={before} /> : null}
       {consent && !mode ? <div className="note">{consent}</div> : null}
       {cloudNote && !mode ? <div className="note">{cloudNote}</div> : null}

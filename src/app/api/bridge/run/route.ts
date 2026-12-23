@@ -151,7 +151,7 @@ async function sendRun(a: BridgeAuth, bridge: string, direct = false, par: numbe
     const [cs, task, projects] = await Promise.all([repo.listConnections(a.ownerId), repo.getTask(a.ownerId, s.taskId), repo.listProjects(a.ownerId)]);
     conns = cs;
     const companyId = projects.find((p) => p.id === task?.projectId)?.companyId ?? null;
-    const where = { app: t.app, connectionId: s.step.connectionId, host: bridge, companyId };
+    const where = { app: t.app, connectionId: s.step.connectionId, host: bridge, companyId, where: t.where ?? null };
     servers = sendServers(conns, where);
     // ten sam sprawdzian co na karcie i przy zgodzie (konto Google do wyboru liczy się tu jak brak: bieg nie zgaduje konta)
     const p = connectorProblem(conns, where);
